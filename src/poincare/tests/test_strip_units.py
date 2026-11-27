@@ -203,3 +203,31 @@ def test_no_units_differs_from_dimensionless():
     assert Unitless._units[Unitless.n] is None
     assert Unitless._units[Unitless.ratio] == u.dimensionless
     assert Unitless.ratio.default == approx(1e-3)
+
+
+def test_reaction_in_subsystem():
+    class Sub(System):
+        a: Variable = initial(default=0 * u.mM)
+        b: Variable = initial(default=0 * u.mM)
+        k: Parameter = assign(default=1 / u.min)
+        r = MassAction(reactants=[a], products=[b], rate=k)
+
+    class Model(System):
+        t = Independent(default=0 * u.s)
+        x: Variable = initial(default=1 * u.mM)
+        y: Variable = initial(default=0 * u.mM)
+        sub = Sub(a=x, b=y, k=2 / u.min)
+
+    Unitless = strip_units(Model)
+    assert_unitless(Unitless)
+    assert Unitless.sub.r.reactants[0].variable is Unitless.x
+    assert Unitless.sub.r.products[0].variable is Unitless.y
+    assert Unitless.sub.k.default == approx(2 / 60)
+
+    t = np.linspace(0, 100, 5)
+    expected = solve(Model, t * u.s)
+    result = solve(Unitless, t)
+    for name in ("x", "y"):
+        assert result[name].values == approx(
+            expected[name].pint.to(Unitless._units[getattr(Unitless, name)]).values
+        )

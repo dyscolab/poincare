@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- fix: `strip_units` works on systems whose subsystems contain reactions. A bare `Reactant(...)` passed to a reaction now belongs to that reaction, so it is rebuilt when the subsystem is instantiated.
+
 ## 1.3.0
 
 - Breaking: reworked fits. `fit_result` returns a `FitResult` (dict of best values with the covariance in `.pcov`) and is exported from `poincare.analysis`. Added `sigma=`, `Fitter` (several targets with shared parameters), `fit_steady_state`, `ToleranceWarning` and `CovarianceWarning`.

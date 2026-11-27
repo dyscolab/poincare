@@ -286,3 +286,19 @@ def test_reactant_yields_its_species_by_type():
     assert set(Model._yield(Variable)) == {Model.X.variable}
     assert set(Model._yield(Parameter)) == {Model.G}
     assert set(Model._yield(Parameter | Variable)) == {Model.G, Model.X.variable}
+
+
+def test_bare_reactant_in_subsystem():
+    class Sub(System):
+        a: Variable = initial(default=0)
+        b: Variable = initial(default=0)
+        r = MassAction(reactants=[Reactant(a, 2)], products=[b], rate=1)
+
+    class Model(System):
+        x: Variable = initial(default=1)
+        y: Variable = initial(default=0)
+        sub = Sub(a=x, b=y)
+
+    (reactant,) = Model.sub.r.reactants
+    assert reactant.variable is Model.x
+    assert reactant.stoichiometry == 2

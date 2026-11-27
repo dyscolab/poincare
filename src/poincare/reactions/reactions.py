@@ -118,7 +118,14 @@ class Reactant(Node, Real):
                     new.__class__.__base__.__set_name__(new, parent, var.name)
                 return new
             case Reactant() as rvar:
-                return rvar
+                if parent is None or rvar.parent is not None or rvar.name != "":
+                    return rvar
+                # A bare Reactant(...), created outside a System namespace,
+                # must belong to the reaction like the cases above,
+                # so that _copy_from rebuilds it in subsystems.
+                new = Reactant(rvar.variable, rvar.stoichiometry)
+                new.__class__.__base__.__set_name__(new, parent, rvar.variable.name)
+                return new
 
             case Real(
                 __symbolite_info__=ValueInfo(
