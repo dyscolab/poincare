@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - fix: `strip_units` works on systems whose subsystems contain reactions. A bare `Reactant(...)` passed to a reaction now belongs to that reaction, so it is rebuilt when the subsystem is instantiated.
 
