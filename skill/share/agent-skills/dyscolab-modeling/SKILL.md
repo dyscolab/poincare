@@ -130,6 +130,9 @@ same arguments to `solve` (`sim.solve(save_at=...)`), which newer versions still
 - **Use `symbolite.real` functions** (`real.exp`, `real.sin`, …), not numpy, inside model
   expressions.
 - **`with_transform(...)` replaces the output** unless you pass `append=True`.
+- **`Missing initial value for a, b, …`** lists every value the simulation needs and
+  doesn't have. Give them all in one `with_values` call. In newer poincare (not on PyPI
+  yet), components that no equation, used value or output depends on need no value.
 - **Parameters that depend on time or on variables cannot be changed with `with_values`.**
   Build a new `Simulator(Model(param=new_expr))` instead.
 - **simbio:**

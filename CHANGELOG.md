@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `Simulator` requires values only for the components the simulation uses: the state, the parameters of the equations, the outputs, and the components their values depend on. A parameter or variable that nothing uses can be left without a value.
+- The "Missing initial value" error lists every missing value at once instead of only the first.
+
 ## 1.3.1
 
 - fix: `strip_units` works on systems whose subsystems contain reactions. A bare `Reactant(...)` passed to a reaction now belongs to that reaction, so it is rebuilt when the subsystem is instantiated.

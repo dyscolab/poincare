@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import numbers
 from collections import ChainMap
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +14,7 @@ import xarray as xr
 from numpy.typing import ArrayLike
 from scipy_events import Events
 from symbolite.core.value import Value
+from symbolite.ops import count_named
 
 from . import solvers
 from ._node import Node
@@ -70,6 +71,24 @@ def get_scale(q: Number | pint.Quantity) -> Number | pint.Quantity:
         return scale * unit
     else:
         return 1
+
+
+def _required(content: Mapping[Any, Any], roots: Iterable[Any]) -> set[Any]:
+    """Keys of ``content`` reachable from ``roots`` through the components their values use."""
+    required = set()
+    stack = [k for k in roots if k in content]
+    while stack:
+        key = stack.pop()
+        if key in required:
+            continue
+        required.add(key)
+        value = content[key]
+        if value is None or isinstance(value, Number | pint.Quantity):
+            continue
+        stack.extend(
+            x for x in count_named(value) if isinstance(x, Node) and x in content
+        )
+    return required
 
 
 class Simulator:
@@ -175,12 +194,28 @@ class Simulator:
             self.transform.output,
             {self.compiled.independent[0]: t_span[0]},
         )
-
-        for k, v in content.items():
-            if v is None:
+        if any(v is None for v in content.values()):
+            # Only components the problem uses need a value: the state, the
+            # parameters of the equations, the outputs, and what their values
+            # use. Work them out only when some value is missing.
+            required = _required(
+                content,
+                (
+                    self.compiled.independent[0],
+                    *self.compiled.variables,
+                    *self.compiled.parameters,
+                    *self.transform.output,
+                ),
+            )
+            missing = sorted((k for k in required if content[k] is None), key=str)
+            if len(missing) > 0:
+                names = ", ".join(map(str, missing))
                 raise TypeError(
-                    f"Missing initial value for {k}. Add an initial value with Simulator.with_values()."
+                    f"Missing initial value for {names}. "
+                    "Add initial values with Simulator.with_values()."
                 )
+            # Leave out unused components, which may depend on missing values.
+            content = {k: content[k] for k in required}
 
         assert self.compiled.libsl is not None
         result = eval_content(

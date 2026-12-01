@@ -195,6 +195,54 @@ def test_none_initial_dependent():
     assert res["x"].values[0] == 2.0
 
 
+def test_unused_components_without_value():
+    """Components that no equation, initial value or output uses need no value."""
+
+    class Model(System):
+        x: Variable = initial(default=1.0)
+        k: Parameter = assign(default=2.0)
+        unused: Parameter = assign()
+        depends_on_unused: Parameter = assign(default=2 * unused)
+        no_equation: Variable = initial()
+        eq = x.derive() << -k * x
+
+    t = np.linspace(0, 1, 5)
+    res = Simulator(Model).solve(save_at=t)
+    np.testing.assert_allclose(res["x"].values, np.exp(-2 * t), rtol=1e-3)
+
+
+def test_missing_values_listed_together():
+    class Model(System):
+        x: Variable = initial()
+        y: Variable = initial(default=1.0)
+        p: Parameter = assign()
+        q: Parameter = assign()
+        unused: Parameter = assign()
+        eq_x = x.derive() << -p * x
+        eq_y = y.derive() << -q * y
+
+    sim = Simulator(Model)
+    with raises(TypeError, match="Missing initial value for p, q, x\\. "):
+        sim.create_problem()
+
+    res = sim.with_values({Model.x: 1.0, Model.p: 1.0, Model.q: 1.0}).solve(
+        save_at=[0, 1]
+    )
+    assert res["x"].values[0] == 1.0
+
+
+def test_missing_value_in_time_dependent_parameter():
+    class Model(System):
+        t = Independent()
+        a: Parameter = assign()
+        k: Parameter = assign(default=a * t)
+        x: Variable = initial(default=1.0)
+        eq = x.derive() << -k * x
+
+    with raises(TypeError, match="Missing initial value for a\\. "):
+        Simulator(Model).create_problem()
+
+
 def test_numpy_types_in_initial():
     class Model(System):
         x: Variable = initial(default=0)
