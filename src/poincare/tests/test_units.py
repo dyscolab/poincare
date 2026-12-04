@@ -428,3 +428,35 @@ def test_v_derive():
         v: Derivative = x.derive(initial=0 * u.m / u.s)
         w: Parameter = assign(default=1 * u.Hz)
         eq = v.derive() << -(w**2) * x
+
+
+def test_units_of_expressions_undefined_at_the_defaults():
+    """0 / 0 at the default values, but the units are well defined."""
+
+    class Model(System):
+        x: Variable = initial(default=0 * u.m)
+        y: Variable = initial(default=0 * u.m)
+        n: Parameter = assign(default=2)
+        v: Parameter = assign(default=1 * u.m / u.s)
+        ratio: Parameter = assign(default=x / (x + y))
+        eq_x = x.derive() << v * x**n / (x**n + y**n)
+        eq_y = y.derive() << v * ratio
+
+    assert Model._independent_units == u.s.dimensionality
+
+
+def test_wrong_units_in_expressions_undefined_at_the_defaults():
+    with raises(pint.DimensionalityError):
+
+        class Model(System):
+            x: Variable = initial(default=0 * u.m)
+            y: Variable = initial(default=0 * u.s)
+            eq = x.derive() << x / (x / y + y)
+
+
+def test_division_by_zero_for_any_value():
+    with raises(ZeroDivisionError):
+
+        class Model(System):
+            x: Variable = initial(default=1)
+            eq = x.derive() << x / (x - x)

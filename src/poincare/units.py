@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import random
 from functools import singledispatch
 from typing import TYPE_CHECKING, Any
 
 import pint
 from pint.compat import fully_qualified_name, upcast_type_map
+from symbolite import real
+from symbolite.core.call import Call
+from symbolite.core.symbolite_object import get_symbolite_info
 from symbolite.impl import libstd
-from symbolite.ops import substitute, translate
+from symbolite.ops import substitute, translate, traversal, yield_named
 
 from ._node import Node, class_namespace
 
@@ -42,10 +46,60 @@ class EvalUnitError(Exception):
 
 
 def try_eval_units(value):
+    """Evaluate an expression with the default values, to find its units.
+
+    Returns None if some component has no value.
+    If the default values cannot be evaluated, such as 1 / x with x = 0,
+    it uses other values with the same units.
+    """
     try:
         return translate(value, libsl=libstd)
     except EvalUnitError:
         return None
+    except (ArithmeticError, ValueError):
+        return _eval_units_with_other_values(value)
+
+
+def _eval_units_with_other_values(value, *, attempts: int = 10):
+    from .types import Derivative, Variable
+
+    if isinstance(value, Node):
+        value = (
+            value.initial if isinstance(value, Variable | Derivative) else value.default
+        )
+
+    # Changing an exponent would change the units of the power.
+    exponents = {
+        x
+        for call in traversal.walk(value)
+        if isinstance(call, Call)
+        and (info := get_symbolite_info(call)).func in (real.pow, real.pow_op)
+        for x in yield_named(info.args[1])
+    }
+    components = {
+        x: try_eval_units(x)
+        for x in set(yield_named(value)) - exponents
+        if isinstance(x, Node)
+    }
+    if any(v is None for v in components.values()):
+        return None
+
+    # The seed makes the result reproducible.
+    rng = random.Random(0)
+    for attempt in range(attempts):
+        others = {
+            x: type(v)(rng.lognormvariate(0, 1), v.units)
+            if isinstance(v, pint.Quantity)
+            else rng.lognormvariate(0, 1)
+            for x, v in components.items()
+        }
+        try:
+            return translate(substitute(value, others), libsl=libstd)
+        except EvalUnitError:
+            return None
+        except (ArithmeticError, ValueError):
+            if attempt == attempts - 1:
+                raise
 
 
 def equation_implicit_dimensionality(lhs: Derivative, rhs) -> pint.util.UnitsContainer:

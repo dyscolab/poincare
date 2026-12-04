@@ -10,6 +10,7 @@
 - fix: reports of models with names such as `a__b` or `a_` compile. Names with more than two underscores, or with consecutive ones, are written literally instead of with nested subscripts.
 - fix: models with hundreds of equations or reactions for the same variable no longer raise `RecursionError`.
 - fix: initial values and parameters are calculated with floats. Expressions such as `10**n` with `n = -3`, or functions of a `Fraction`, raised an error, and large integer powers overflowed.
+- fix: equations that divide by zero at the default values, such as `x / (x + y)` with both at 0, no longer raise `ZeroDivisionError` when the model is created. Their units are checked with other values.
 - The "Missing initial value" error lists every missing value at once instead of only the first.
 
 ## 1.3.1
