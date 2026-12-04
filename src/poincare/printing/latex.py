@@ -216,7 +216,6 @@ def normalize_eq(eq, transform, base: Node) -> Latex:
 def equation_blocks(
     equations: Iterable[tuple[Latex, Latex]],
     format: Literal["latex", "markdown"] = "latex",
-    relation: Latex = "=",
 ) -> Latex:
     """Aligned equations, given as pairs of sides.
 
@@ -226,29 +225,48 @@ def equation_blocks(
     # Longer left sides go in their own line, to leave space for the right sides.
     max_lhs_width = PAGE_WIDTH / 4
     lhs_width = max((w for _, w, _ in equations if w <= max_lhs_width), default=0)
-    rhs_width = PAGE_WIDTH - lhs_width - estimate_width(relation)
+    rhs_width = PAGE_WIDTH - lhs_width - estimate_width("=")
 
-    blocks = [[]]
+    groups = []
     for lhs, width, rhs in equations:
         rhs, *rhs_end = break_lines(rhs, rhs_width)
         if width <= max_lhs_width:
-            lines = [f"{lhs} &{relation} {rhs}"]
+            lines = [f"{lhs} &= {rhs}"]
         else:
             lines = [f"&{line}" for line in break_lines(lhs, rhs_width)]
-            lines.append(f"&{relation} {rhs}")
+            lines.append(f"&= {rhs}")
         lines.extend(f"&\\quad {line}" for line in rhs_end)
+        groups.append(lines)
+    return align_blocks(groups, format=format)
+
+
+def align_blocks(
+    groups: Iterable[Sequence[Latex]],
+    format: Literal["latex", "markdown"] = "latex",
+    spacing: Latex | None = None,
+) -> Latex:
+    """Blocks of lines aligned at their ``&``.
+
+    Each group of lines is kept in the same block, if it fits.
+    ``spacing`` is the extra vertical space between groups.
+    """
+    blocks = [[]]
+    for lines in groups:
         for chunk in batched(lines, EQUATION_LINES):
-            if len(blocks[-1]) + len(chunk) > EQUATION_LINES:
+            if sum(map(len, blocks[-1])) + len(chunk) > EQUATION_LINES:
                 blocks.append([])
-            blocks[-1].extend(chunk)
-    blocks = [lines for lines in blocks if len(lines) > 0]
+            blocks[-1].append(chunk)
+    blocks = [chunks for chunks in blocks if len(chunks) > 0]
 
     if format == "latex":
         start, end = "{\\allowdisplaybreaks\n\\begin{align*}\n", "\n\\end{align*}}"
     else:
         # Markdown renderers only support display math between $$.
         start, end = "$$\n\\begin{aligned}\n", "\n\\end{aligned}\n$$"
-    return "\n\n".join(start + "\\\\\n".join(lines) + end for lines in blocks)
+    separator = "\\\\\n" if spacing is None else f"\\\\[{spacing}]\n"
+    return "\n\n".join(
+        start + separator.join(map("\\\\\n".join, chunks)) + end for chunks in blocks
+    )
 
 
 def latex_derivative(name: str, order: int, with_respect_to: str = "t") -> Latex:
