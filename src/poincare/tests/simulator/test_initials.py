@@ -1,6 +1,9 @@
+import math
+from fractions import Fraction
+
 import numpy as np
 import pint
-from pytest import mark, raises
+from pytest import approx, mark, raises
 from symbolite import Real, real
 
 from ...simulator import Simulator
@@ -314,3 +317,20 @@ def test_numpy_types_in_initial():
     sim = Simulator(Model)
 
     sim.with_values({Model.k: np.int64(1)}).solve(t_span=(0, 1))
+
+
+@mark.parametrize(
+    "value,expression,expected",
+    [
+        (-3, lambda n: 10**n, 1e-3),
+        (30, lambda n: real.pow(10, n), 1e30),
+        (Fraction(1, 2), real.exp, math.exp(0.5)),
+    ],
+)
+def test_exact_numbers_are_evaluated_as_floats(value, expression, expected):
+    class Model(System):
+        n: Parameter = assign(default=value)
+        x: Variable = initial(default=expression(n))
+        eq = x.derive() << -x
+
+    assert Simulator(Model).create_problem().y == approx([expected])

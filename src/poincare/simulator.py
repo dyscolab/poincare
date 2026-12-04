@@ -15,7 +15,7 @@ from numpy.typing import ArrayLike
 from scipy_events import Events
 from symbolite import Real
 from symbolite.core.value import Value
-from symbolite.ops import count_named
+from symbolite.ops import count_named, traversal
 
 from . import solvers
 from ._node import Node
@@ -102,6 +102,17 @@ def _required(content: Mapping[Any, Any], roots: Iterable[Any]) -> set[Any]:
             x for x in count_named(value) if isinstance(x, Node) and x in content
         )
     return required
+
+
+def _exact_to_float(value: Any) -> Any:
+    """Convert integers and fractions, which numerical libraries do not handle well.
+
+    NumPy raises for negative powers of integers and for functions of fractions,
+    and large powers of integers overflow.
+    """
+    if isinstance(value, numbers.Rational) and not isinstance(value, bool):
+        return float(value)
+    return traversal.KEEP
 
 
 class Simulator:
@@ -234,7 +245,7 @@ class Simulator:
 
         assert self.compiled.libsl is not None
         result = eval_content(
-            content,
+            {k: traversal.transform(v, _exact_to_float) for k, v in content.items()},
             self.compiled.libsl,
             is_root=lambda x: isinstance(x, Number | pint.Quantity),
             is_dependency=lambda x: isinstance(x, Node),
