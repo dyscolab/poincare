@@ -6,6 +6,7 @@
 - fix: defaults that are expressions of numbers only, such as `real.exp(0)`, no longer raise `KeyError`.
 - fix: `with_values` checks units against the units of the default when the default is an expression. Quantities were rejected, and plain numbers were accepted for defaults with units.
 - `Simulator` requires values only for the components the simulation uses: the state, the parameters of the equations, the outputs, and the components their values depend on. A parameter or variable that nothing uses can be left without a value.
+- fix: models with hundreds of equations or reactions for the same variable no longer raise `RecursionError`.
 - The "Missing initial value" error lists every missing value at once instead of only the first.
 
 ## 1.3.1

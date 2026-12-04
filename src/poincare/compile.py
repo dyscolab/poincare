@@ -316,7 +316,10 @@ def replace_algebraic_equations(
             root.update(v.derivatives[order] for order in range(1, v.equation_order))
 
     def is_root(x):
-        return bool(isinstance(x, Number | pint.Quantity) or x in root)
+        # Expressions are never roots, and hashing deep ones exceeds the recursion limit.
+        if isinstance(x, Node):
+            return x in root
+        return isinstance(x, Number | pint.Quantity)
 
     content = {
         **maps.mapper,
@@ -477,7 +480,10 @@ def compile_transform(
     }
 
     def is_root(x):
-        return bool(isinstance(x, Number | pint.Quantity) or x in root)
+        # Expressions are never roots, and hashing deep ones exceeds the recursion limit.
+        if isinstance(x, Node):
+            return x in root
+        return isinstance(x, Number | pint.Quantity)
 
     content = {
         **expresions,
