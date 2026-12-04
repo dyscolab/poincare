@@ -3,7 +3,7 @@ from pytest import mark
 
 from ... import Constant, Parameter, System, Variable
 from ...simulator import Simulator
-from ...types import Independent
+from ...types import Independent, assign, initial
 
 
 class Model(System):
@@ -80,3 +80,24 @@ def test_unused_variable_skips_solver():
     sim = Simulator(Model, transform={"unused": Model.unused})
     ds = sim.solve(save_at=times, solver=None)
     assert np.all(ds["unused"].values == Model.unused.default)
+
+
+def test_change_parameters_not_used_by_equations():
+    class Model(System):
+        x: Variable = initial(default=1)
+        k: Parameter = assign(default=1)
+        a: Parameter = assign(default=2)
+        b: Parameter = assign(default=10 * a)
+        c: Constant = assign(default=3, constant=True)
+        eq = x.derive() << -k * x
+
+    outputs = {"k": Model.k, "a": Model.a, "b": Model.b, "c": Model.c}
+    sim = Simulator(Model).with_transform(outputs)
+
+    def values(changes):
+        ds = sim.with_values(changes).solve(save_at=np.array([0, 1]))
+        return {k: ds[k].values[-1] for k in outputs}
+
+    assert values({}) == {"k": 1, "a": 2, "b": 20, "c": 3}
+    assert values({Model.a: 5}) == {"k": 1, "a": 5, "b": 50, "c": 3}
+    assert values({Model.b: 7, Model.c: 4}) == {"k": 1, "a": 2, "b": 7, "c": 4}

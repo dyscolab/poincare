@@ -180,6 +180,16 @@ class Simulator:
             transform = transform | {str(v): v for v in self.compiled.variables}
         return compile_transform(self.model, self.compiled, transform)
 
+    def _eval(self, content: Mapping[Any, Any]) -> dict[Any, Any]:
+        """Evaluate initial values, parameters and outputs to numbers or quantities."""
+        assert self.compiled.libsl is not None
+        return eval_content(
+            {k: traversal.transform(v, _exact_to_float) for k, v in content.items()},
+            self.compiled.libsl,
+            is_root=lambda x: isinstance(x, Number | pint.Quantity),
+            is_dependency=lambda x: isinstance(x, Node),
+        )
+
     def create_problem(
         self,
         *,
@@ -217,20 +227,20 @@ class Simulator:
         content = ChainMap(
             self.values,
             self.compiled.mapper,
-            self.transform.output,
+            compiled_transform.output,
             {self.compiled.independent[0]: t_span[0]},
         )
-        if any(v is None for v in content.values()):
+
+        def only_required():
             # Only components the problem uses need a value: the state, the
-            # parameters of the equations, the outputs, and what their values
-            # use. Work them out only when some value is missing.
+            # parameters of the equations, the outputs, and what their values use.
             required = _required(
                 content,
                 (
                     self.compiled.independent[0],
                     *self.compiled.variables,
-                    *self.compiled.parameters,
-                    *self.transform.output,
+                    *compiled_transform.parameters,
+                    *compiled_transform.output,
                 ),
             )
             missing = sorted((k for k in required if content[k] is None), key=str)
@@ -240,27 +250,29 @@ class Simulator:
                     f"Missing initial value for {names}. "
                     "Add initial values with Simulator.with_values()."
                 )
-            # Leave out unused components, which may depend on missing values.
-            content = {k: content[k] for k in required}
+            return {k: content[k] for k in required}
 
-        assert self.compiled.libsl is not None
-        result = eval_content(
-            {k: traversal.transform(v, _exact_to_float) for k, v in content.items()},
-            self.compiled.libsl,
-            is_root=lambda x: isinstance(x, Number | pint.Quantity),
-            is_dependency=lambda x: isinstance(x, Node),
-        )
+        # Work out which components are required only when some component has no
+        # value or cannot be evaluated, since it may be one that nothing uses.
+        if any(v is None for v in content.values()):
+            result = self._eval(only_required())
+        else:
+            try:
+                result = self._eval(content)
+            except (ArithmeticError, ValueError):
+                result = self._eval(only_required())
+
         y0 = np.fromiter(
             map(rescale, (result[k] for k in self.compiled.variables)),
             dtype=float,
             count=len(self.compiled.variables),
         )
         p0 = np.fromiter(
-            map(rescale, (result[k] for k in self.compiled.parameters)),
+            map(rescale, (result[k] for k in compiled_transform.parameters)),
             dtype=float,
-            count=len(self.compiled.parameters),
+            count=len(compiled_transform.parameters),
         )
-        scale = [get_scale(result[k]) for k in self.transform.output]
+        scale = [get_scale(result[k]) for k in compiled_transform.output]
         return Problem(
             rhs=self.compiled.func,
             t=t_span,
@@ -314,6 +326,13 @@ class Simulator:
             t_span = (save_at[0], save_at[-1])
 
         problem = self.create_problem(t_span=t_span)
+        dy = problem.rhs(t_span[0], problem.y, problem.p, np.zeros_like(problem.y))
+        undefined = [str(v) for v, d in zip(self.compiled.variables, dy) if np.isnan(d)]
+        if len(undefined) > 0:
+            raise ValueError(
+                f"The equations of {', '.join(undefined)} are undefined (NaN) "
+                "at the initial values."
+            )
         solution = self.solver(problem, save_at=save_at, events=events)
 
         def _convert(t, y):

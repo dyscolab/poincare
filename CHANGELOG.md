@@ -11,6 +11,9 @@
 - fix: models with hundreds of equations or reactions for the same variable no longer raise `RecursionError`.
 - fix: initial values and parameters are calculated with floats. Expressions such as `10**n` with `n = -3`, or functions of a `Fraction`, raised an error, and large integer powers overflowed.
 - fix: equations that divide by zero at the default values, such as `x / (x + y)` with both at 0, no longer raise `ZeroDivisionError` when the model is created. Their units are checked with other values.
+- fix: a component that nothing uses no longer stops the simulation if it cannot be evaluated.
+- `Simulator.solve` raises an error if an equation is undefined (NaN) at the initial values, instead of returning NaN.
+- fix: `with_values` changes parameters that only the outputs of `with_transform` use. They kept their default value.
 - The "Missing initial value" error lists every missing value at once instead of only the first.
 
 ## 1.3.1

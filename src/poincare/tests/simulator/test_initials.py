@@ -334,3 +334,29 @@ def test_exact_numbers_are_evaluated_as_floats(value, expression, expected):
         eq = x.derive() << -x
 
     assert Simulator(Model).create_problem().y == approx([expected])
+
+
+def test_unused_component_that_cannot_be_evaluated():
+    class Model(System):
+        x: Variable = initial(default=1)
+        zero: Parameter = assign(default=0)
+        unused: Parameter = assign(default=1 / zero)
+        eq = x.derive() << -x
+
+    sim = Simulator(Model)
+    sim.create_problem()
+    with raises(ZeroDivisionError):
+        sim.with_transform({"unused": Model.unused}).create_problem()
+
+
+def test_equations_undefined_at_the_initial_values():
+    class Model(System):
+        x: Variable = initial(default=0)
+        y: Variable = initial(default=0)
+        eq_x = x.derive() << x / (x + y)
+        eq_y = y.derive() << -y
+
+    sim = Simulator(Model)
+    with raises(ValueError, match="equations of x are undefined"):
+        sim.solve(save_at=[0, 1])
+    sim.with_values({Model.x: 1}).solve(save_at=[0, 1])

@@ -478,6 +478,15 @@ def compile_transform(
             *compiled.parameters,
         )
     }
+    # Parameters that no equation uses can still be changed with `with_values`.
+    unused = [
+        x
+        for x, value in compiled.mapper.items()
+        if isinstance(x, Parameter | Constant)
+        and x not in root
+        and not depends_on_at_least_one_variable_or_time(value)
+    ]
+    root |= {x: x for x in unused}
 
     def is_root(x):
         # Expressions are never roots, and hashing deep ones exceeds the recursion limit.
@@ -498,10 +507,19 @@ def compile_transform(
     )
     content_in_expresions = {k: content[k] for k in expresions}
 
+    used = {
+        x
+        for v in content_in_expresions.values()
+        if isinstance(v, real.Real)
+        for x in yield_named(v)
+    }
+    # They go after the parameters of the equations, whose positions don't change.
+    parameters = [*compiled.parameters, *(x for x in unused if x in used)]
+
     mapping: Mapping = vector_mapping(
         compiled.independent[0],
         compiled.variables,
-        compiled.parameters,
+        parameters,
     )
 
     deqs = {
@@ -520,7 +538,7 @@ def compile_transform(
         output=content_in_expresions,
         independent=compiled.independent,
         variables=compiled.variables,
-        parameters=compiled.parameters,
+        parameters=parameters,
         mapper=compiled.mapper,
         libsl=compiled.libsl,
     )
