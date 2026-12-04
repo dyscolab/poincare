@@ -1,5 +1,4 @@
 import logging
-from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterator, Mapping
 from types import MethodType, ModuleType
 from typing import (
@@ -84,13 +83,13 @@ def eval_content[TH: Hashable](
 ) -> dict[TH, real.NumberT]:
     out: dict[TH, real.NumberT] = {}
 
-    dependencies = defaultdict(set)
+    dependencies = {}
     for k, v in content.items():
         if is_root(v):
             out[k] = v
         else:
-            for el in filter(is_dependency, count_named(v).keys()):
-                dependencies[k].add(el)
+            # Expressions without dependencies, such as exp(0), must also be evaluated.
+            dependencies[k] = set(filter(is_dependency, count_named(v)))
 
     layers = solve_dependencies(dependencies)
 

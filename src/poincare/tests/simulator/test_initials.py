@@ -1,6 +1,7 @@
 import numpy as np
+import pint
 from pytest import mark, raises
-from symbolite import Real
+from symbolite import Real, real
 
 from ...simulator import Simulator
 from ...types import (
@@ -241,6 +242,66 @@ def test_missing_value_in_time_dependent_parameter():
 
     with raises(TypeError, match="Missing initial value for a\\. "):
         Simulator(Model).create_problem()
+
+
+def test_change_initial_that_depends_on_variable():
+    class Model(System):
+        y: Variable = initial(default=1.0)
+        x: Variable = initial(default=2 * y)
+        k: Parameter = assign(default=3 * y)
+        c: Parameter = assign(default=1.0)
+        eq_y = y.derive() << -c * y
+        eq_x = x.derive() << k
+
+    sim = Simulator(Model)
+
+    def initials(values):
+        problem = sim.with_values(values).create_problem()
+        return dict(zip(map(str, sim.compiled.variables), problem.y))
+
+    assert initials({}) == {"x": 2, "y": 1}
+    assert initials({Model.y: 5.0}) == {"x": 10, "y": 5}
+    assert initials({Model.x: 7.0}) == {"x": 7, "y": 1}
+    assert initials({Model.x: 7.0, Model.y: 3 * Model.x}) == {"x": 7, "y": 21}
+
+    # Time-dependent parameters are compiled into the equations.
+    for values in ({Model.k: 5.0}, {Model.c: 2 * Model.y}):
+        with raises(ValueError, match="must recompile"):
+            initials(values)
+
+
+def test_change_initial_with_units_that_depends_on_component():
+    u = pint.get_application_registry()
+
+    class Model(System):
+        a: Constant = assign(default=1.0 * u.m, constant=True)
+        y: Variable = initial(default=1.0 * u.m)
+        x: Variable = initial(default=2 * y)
+        z: Variable = initial(default=2 * a)
+        eq_y = y.derive() << -y / (1 * u.s)
+        eq_x = x.derive() << -x / (1 * u.s)
+        eq_z = z.derive() << -z / (1 * u.s)
+
+    sim = Simulator(Model)
+    for k in (Model.x, Model.z):
+        problem = sim.with_values({k: 700.0 * u.cm}).create_problem()
+        assert problem.y[sim.compiled.variables.index(k)] == 7
+        for wrong in (7.0, 7.0 * u.s):
+            with raises(pint.DimensionalityError):
+                sim.with_values({k: wrong}).create_problem()
+
+
+def test_default_expression_without_components():
+    class Model(System):
+        x: Variable = initial(default=3 * real.exp(0.0))
+        p: Parameter = assign(default=2 * real.exp(0.0))
+        unused: Parameter = assign()
+        eq = x.derive() << -p * x
+
+    sim = Simulator(Model).with_transform({"x": Model.x})
+    problem = sim.create_problem()
+    assert problem.y == [3]
+    assert problem.p == [2]
 
 
 def test_numpy_types_in_initial():

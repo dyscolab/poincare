@@ -13,6 +13,7 @@ import pint_xarray
 import xarray as xr
 from numpy.typing import ArrayLike
 from scipy_events import Events
+from symbolite import Real
 from symbolite.core.value import Value
 from symbolite.ops import count_named
 
@@ -37,6 +38,7 @@ from .types import (
     System,
     Variable,
 )
+from .units import try_eval_units
 
 if TYPE_CHECKING:
     import ipywidgets
@@ -71,6 +73,17 @@ def get_scale(q: Number | pint.Quantity) -> Number | pint.Quantity:
         return scale * unit
     else:
         return 1
+
+
+def _eval_units(value: Any) -> Any:
+    """Evaluate expressions to find their units. Other values are returned as they are."""
+    if not isinstance(value, Real):
+        return value
+    try:
+        return try_eval_units(value)
+    except (ArithmeticError, ValueError):
+        # The defaults cannot be evaluated, but the simulation may replace them.
+        return None
 
 
 def _required(content: Mapping[Any, Any], roots: Iterable[Any]) -> set[Any]:
@@ -171,12 +184,14 @@ class Simulator:
             depends_on_at_least_one_variable_or_time(self.compiled.mapper[k])
             or depends_on_at_least_one_variable_or_time(v)
             for k, v in self.values.items()
+            # Initial values are not compiled, so they can depend on variables.
+            if isinstance(k, Parameter | Constant)
         ):
             raise ValueError("must recompile to change time-dependent assignments")
 
         for k, v in self.values.items():
             default = self.compiled.mapper[k]
-            match [v, default]:
+            match [_eval_units(v), _eval_units(default)]:
                 case [pint.Quantity() as q1, pint.Quantity() as q2]:
                     if not q1.is_compatible_with(q2):
                         raise pint.DimensionalityError(
