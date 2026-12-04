@@ -6,6 +6,8 @@
 - fix: defaults that are expressions of numbers only, such as `real.exp(0)`, no longer raise `KeyError`.
 - fix: `with_values` checks units against the units of the default when the default is an expression. Quantities were rejected, and plain numbers were accepted for defaults with units.
 - `Simulator` requires values only for the components the simulation uses: the state, the parameters of the equations, the outputs, and the components their values depend on. A parameter or variable that nothing uses can be left without a value.
+- Reports break long equations into lines that fit in the page, and split long lists of equations and long tables.
+- fix: reports of models with names such as `a__b` or `a_` compile. Names with more than two underscores, or with consecutive ones, are written literally instead of with nested subscripts.
 - fix: models with hundreds of equations or reactions for the same variable no longer raise `RecursionError`.
 - fix: initial values and parameters are calculated with floats. Expressions such as `10**n` with `n = -3`, or functions of a `Fraction`, raised an error, and large integer powers overflowed.
 - The "Missing initial value" error lists every missing value at once instead of only the first.

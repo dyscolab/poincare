@@ -10,7 +10,16 @@ from ... import (
     initial,
 )
 from ...units import ureg
-from ..latex import ToLatex, model_report, parameter_table, variable_table
+from .._line_breaks import PAGE_WIDTH, estimate_width
+from ..latex import (
+    EQUATION_LINES,
+    ToLatex,
+    equation_blocks,
+    make_latex_tables,
+    model_report,
+    parameter_table,
+    variable_table,
+)
 from ..notebook_display import default_notebook_sections, notebook_report
 
 
@@ -106,3 +115,48 @@ def test_parameter_table_algebraics_replaced():
     rows = dict(ToLatex(AlgebraicDecay, replace_algebraics=True).yield_parameters())
     assert "F" not in rows
     assert "k" in rows
+
+
+def test_names_with_underscores():
+    class Model(System):
+        x_1: Variable = initial(default=1)
+        a__b_c: Variable = initial(default=1)
+        eq1 = x_1.derive() << -a__b_c
+        eq2 = a__b_c.derive() << -x_1
+
+    output = model_report(Model)
+    assert "x_{1}" in output
+    assert "\\mathrm{a\\_\\_b\\_c}" in output
+    assert "a__b_c" not in output
+
+
+def long_sum(x, k):
+    return sum((k * (x + i) for i in range(1, 100)), k)
+
+
+def test_long_equations_and_values_are_broken():
+    class Model(System):
+        x: Variable = initial(default=1)
+        k: Parameter = assign(default=1)
+        total: Parameter = assign(default=long_sum(x, k))
+        eq = x.derive() << k * long_sum(x, k)
+
+    lines = [x for x in model_report(Model).splitlines() if "&" in x]
+    assert len(lines) > 20
+    for line in lines:
+        assert estimate_width(line.replace("&", "")) <= PAGE_WIDTH
+        assert line.count("\\left") == line.count("\\right")
+
+
+def test_long_lists_are_split():
+    rows = [(f"x_{{{i}}}", "1") for i in range(200)]
+    for format in ("latex", "markdown"):
+        equations = equation_blocks(rows, format=format)
+        assert equations.count("\\begin{align") == 200 / EQUATION_LINES
+        tables = make_latex_tables(
+            rows, headers=["Parameter", "Default"], format=format
+        )
+        assert tables.count("Parameter & Default") > 1
+        for lhs, _ in rows:
+            assert lhs in equations
+            assert lhs in tables

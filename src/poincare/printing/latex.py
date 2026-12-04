@@ -1,6 +1,7 @@
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from io import StringIO, TextIOWrapper
+from itertools import batched, zip_longest
 from types import ModuleType
 from typing import Any, Literal
 
@@ -20,8 +21,14 @@ from ..types import (
     System,
     Variable,
 )
+from ._line_breaks import PAGE_WIDTH, break_lines, estimate_height, estimate_width
 
 type Latex = str
+
+# Lines in each block of equations or table. Longer ones are split, since TeX runs
+# out of memory with very long equation blocks, and tables cannot span pages.
+EQUATION_LINES = 50
+TABLE_LINES = 36
 
 
 def default_name(name: Real) -> Latex:
@@ -45,9 +52,37 @@ def parent_path(named: Node, base: Node, path):
     if parent == base:
         return path
     else:
-        return parent_path(
-            parent, base, parent.name + "․" + path
-        )  # One dot leader, not period because it confuses attrgetter in symbolite
+        return parent_path(parent, base, parent.name + "." + path)
+
+
+def name_to_latex(name: str) -> Latex:
+    """LaTeX for an identifier, with up to two nested subscripts.
+
+    Names with more underscores, or with empty parts, are written literally.
+
+    >>> name_to_latex("k_1")
+    'k_{1}'
+    >>> name_to_latex("k_a_b")
+    'k_{a_{b}}'
+    >>> name_to_latex("a_b_c_d")
+    '\\\\mathrm{a\\\\_b\\\\_c\\\\_d}'
+    >>> name_to_latex("a__b")
+    '\\\\mathrm{a\\\\_\\\\_b}'
+    >>> name_to_latex("sub.k_1")
+    'sub.k_{1}'
+    """
+    parts = []
+    for part in name.split("."):
+        match part.split("_"):
+            case [_]:
+                parts.append(part)
+            case [base, sub] if base and sub:
+                parts.append(f"{base}_{{{sub}}}")
+            case [base, sub, subsub] if base and sub and subsub:
+                parts.append(f"{base}_{{{sub}_{{{subsub}}}}}")
+            case _:
+                parts.append("\\mathrm{" + part.replace("_", "\\_") + "}")
+    return ".".join(parts)
 
 
 @dataclass
@@ -171,31 +206,49 @@ def normalize_eq(eq, transform, base: Node) -> Latex:
             named, Independent | Constant | Parameter | Variable | Derivative
         ):
             reps[named] = real_transform.get(
-                named, Real(parent_path(named, base, named.name))
+                named, LatexExpr(name_to_latex(parent_path(named, base, named.name)))
             )
     eq = substitute(eq, reps)
     translated = translate(eq, liblatex)
-    return getattr(translated, "text", translated).replace(
-        "․",
-        ".",
-    )  # Replace one dot leaders added by parent_path by regular periods.
+    return getattr(translated, "text", translated)
 
 
-def as_aligned_lines(iterable, *, align_char: Latex):
-    lines = []
-    lines.append("\\begin{aligned}")
-    lines.extend(yield_aligned(iterable, align_char=align_char))
-    lines.append("\\end{aligned}")
-    return "\n".join(lines)
+def equation_blocks(
+    equations: Iterable[tuple[Latex, Latex]],
+    format: Literal["latex", "markdown"] = "latex",
+    relation: Latex = "=",
+) -> Latex:
+    """Aligned equations, given as pairs of sides.
 
+    Long equations are broken into lines, and long lists into several blocks.
+    """
+    equations = [(lhs, estimate_width(lhs), rhs) for lhs, rhs in equations]
+    # Longer left sides go in their own line, to leave space for the right sides.
+    max_lhs_width = PAGE_WIDTH / 4
+    lhs_width = max((w for _, w, _ in equations if w <= max_lhs_width), default=0)
+    rhs_width = PAGE_WIDTH - lhs_width - estimate_width(relation)
 
-def yield_aligned(
-    iterable: Iterable[Iterable[Latex]],
-    *,
-    align_char: str = " & ",
-) -> Iterable[Latex]:
-    for x in iterable:
-        yield align_char.join(x) + "\\\\"
+    blocks = [[]]
+    for lhs, width, rhs in equations:
+        rhs, *rhs_end = break_lines(rhs, rhs_width)
+        if width <= max_lhs_width:
+            lines = [f"{lhs} &{relation} {rhs}"]
+        else:
+            lines = [f"&{line}" for line in break_lines(lhs, rhs_width)]
+            lines.append(f"&{relation} {rhs}")
+        lines.extend(f"&\\quad {line}" for line in rhs_end)
+        for chunk in batched(lines, EQUATION_LINES):
+            if len(blocks[-1]) + len(chunk) > EQUATION_LINES:
+                blocks.append([])
+            blocks[-1].extend(chunk)
+    blocks = [lines for lines in blocks if len(lines) > 0]
+
+    if format == "latex":
+        start, end = "{\\allowdisplaybreaks\n\\begin{align*}\n", "\n\\end{align*}}"
+    else:
+        # Markdown renderers only support display math between $$.
+        start, end = "$$\n\\begin{aligned}\n", "\n\\end{aligned}\n$$"
+    return "\n\n".join(start + "\\\\\n".join(lines) + end for lines in blocks)
 
 
 def latex_derivative(name: str, order: int, with_respect_to: str = "t") -> Latex:
@@ -213,11 +266,7 @@ def latex_equations(
     if latex is None:
         transform = transform if transform is not None else {}
         latex = ToLatex(model, transform=transform)
-    aligned = as_aligned_lines(latex.yield_equations(), align_char="&=")
-    if format == "latex":
-        return "\\[ " + aligned + " \\]"
-    # Markdown renderers escape \[ \], so use $$ display math instead.
-    return "$$\n" + aligned + "\n$$"
+    return equation_blocks(latex.yield_equations(), format=format)
 
 
 def parameter_table(
@@ -236,15 +285,7 @@ def parameter_table(
         headers = ["Parameter", "Default", "Description"]
     else:
         headers = ["Parameter", "Default"]
-    return (
-        (
-            "\\begin{table}[H]\n\\centering\n"
-            + make_latex_table(rows=parameters, headers=headers, format=format)
-            + "\n\\end{table}"
-        )
-        if format == "latex"
-        else make_latex_table(rows=parameters, headers=headers, format="markdown")
-    )
+    return make_latex_tables(rows=parameters, headers=headers, format=format)
 
 
 def variable_table(
@@ -264,22 +305,57 @@ def variable_table(
     else:
         headers = ["Variable", "Default", "Derivative"]
 
-    return (
-        (
-            "\\begin{table}[H]\n\\centering\n"
-            + make_latex_table(rows=variables, headers=headers, format=format)
-            + "\n\\end{table}"
-        )
-        if format == "latex"
-        else make_latex_table(rows=variables, headers=headers, format="markdown")
-    )
+    return make_latex_tables(rows=variables, headers=headers, format=format)
+
+
+def make_latex_tables(
+    rows: Iterable[Iterable[Latex]],
+    headers: Sequence[Latex],
+    format: Literal["latex", "markdown"] = "latex",
+) -> Latex:
+    """Tables that fit in a page: long values and long tables are split."""
+    rows = [tuple(row) for row in rows]
+    widths = column_widths(rows, PAGE_WIDTH - 12 * len(headers))
+
+    tables = [[]]
+    size = 0
+    for row in rows:
+        tables[-1].append([])
+        cells = map(break_lines, row, widths)
+        for line in zip_longest(*cells, fillvalue=""):
+            height = max(map(estimate_height, line))
+            if size > 0 and size + height > TABLE_LINES:
+                tables.append([[]])
+                size = 0
+            tables[-1][-1].append(line)
+            size += height
+
+    result = [make_latex_table(table, headers, format) for table in tables]
+    if format == "latex":
+        result = [
+            f"\\begin{{table}}[H]\n\\centering\n{table}\n\\end{{table}}"
+            for table in result
+        ]
+    return "\n\n".join(result)
+
+
+def column_widths(rows: Sequence[tuple[Latex, ...]], total: float) -> list[float]:
+    """Give each column the width it needs, or an equal share if they do not fit."""
+    needed = [max(map(estimate_width, column)) for column in zip(*rows)]
+    widths = list(needed)
+    by_width = sorted(range(len(needed)), key=needed.__getitem__)
+    for n, i in enumerate(by_width):
+        widths[i] = min(needed[i], total / (len(needed) - n))
+        total -= widths[i]
+    return widths
 
 
 def make_latex_table(
-    rows: Iterable[Iterable[Latex]],
+    rows: Iterable[Sequence[Iterable[Latex]]],
     headers: Iterable[Latex],
     format: Literal["latex", "markdown"] = "latex",
 ) -> Latex:
+    """Table of rows, each made of one or more lines."""
     environment = "tabular" if format == "latex" else "array"
     math_marker = "$" if format == "latex" else ""
     table = "\\begin{" + environment + "}{|"
@@ -291,10 +367,14 @@ def make_latex_table(
     table = table[:-2]
     table += "\\\\ \n \\hline \\hline \n"
     for row in rows:
-        for element in row:
-            table += math_marker + element + math_marker + " & "
-        table = table[:-2]
-        table += "\\\\ \n \\hline \n"
+        for line in row:
+            for element in line:
+                table += math_marker + element + math_marker if element else ""
+                table += " & "
+            table = table[:-2] + "\\\\ \n"
+        # A row can be empty if it was moved to the next table.
+        if len(row) > 0:
+            table += " \\hline \n"
     table += "\\end{" + environment + "}"
     return table
 
