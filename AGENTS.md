@@ -125,6 +125,9 @@ Unresolved (report, do not decide):
 - Immutability of components after class creation is not implemented
   (`tests/test_inmutability.py` is xfail).
 - Whether instance-level independent-unit checks are needed (TODO in `System.__init__`).
+- Unit checks miss wrong units when a unitless term is 0 or nan at the values
+  used, because pint accepts `1 m + 0`. Whether `x + 0` should be an error
+  (TODO in `units.try_eval_units`).
 
 ## Development environment and commands
 

@@ -52,6 +52,17 @@ def try_eval_units(value):
     If the default values cannot be evaluated, such as 1 / x with x = 0,
     it uses other values with the same units.
     """
+    # TODO: units are checked by evaluating values, and pint skips the check
+    # when a plain 0 or nan is added to a quantity (1 m + 0 is 1 m).
+    # So wrong units pass when a unitless term is 0 at the values used:
+    # `v + inflow` with `inflow` defaulting to 0, or `x + floor(k) / y`.
+    # The random retry makes this worse: it can reach zeros the defaults don't,
+    # and the result changes between runs because the components are in a set
+    # and Node.__hash__ hashes the name, so the fixed seed does not apply.
+    # A possible fix is to evaluate with a placeholder magnitude whose operations
+    # all return itself, using libnumpy and __array_ufunc__ (exponents keep
+    # their values). This also needs a decision on whether `x + 0` with a
+    # unitless 0 should be an error.
     try:
         return translate(value, libsl=libstd)
     except EvalUnitError:
