@@ -5,7 +5,15 @@ from pytest import raises
 
 from ... import solvers
 from ...simulator import Simulator
-from ...types import Independent, Parameter, System, Variable, assign, initial
+from ...types import (
+    Event,
+    Independent,
+    Parameter,
+    System,
+    Variable,
+    assign,
+    initial,
+)
 
 u = pint.get_application_registry()
 
@@ -60,6 +68,22 @@ def test_with_times_is_immutable_and_propagates():
         .solve()
     )
     np.testing.assert_allclose(result.x[-1], np.exp(-2), rtol=1e-3)
+
+
+def test_with_times_event_times():
+    class Refill(System):
+        x: Variable = initial(default=1)
+        eq = x.derive() << -x
+        refill = Event(x < 0.5, {x: 1})
+
+    save_at = np.linspace(0, 2, 5)
+    sim = Simulator(Refill).with_times(save_at=save_at)
+    assert sim.solve().sizes["time"] == save_at.size + 4  # refills at ln 2, 2 ln 2
+    # event_times alone keeps the stored times.
+    without = sim.with_times(event_times=False)
+    np.testing.assert_allclose(without.solve().time, save_at)
+    # solve overrides the stored value.
+    assert without.solve(event_times=True).sizes["time"] == save_at.size + 4
 
 
 def test_with_times_requires_an_argument():

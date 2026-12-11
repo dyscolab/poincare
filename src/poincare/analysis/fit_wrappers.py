@@ -23,7 +23,8 @@ def fit_result(
     **kwargs,
 ) -> FitResult:
     """Fit a time course: results is compared to sim.solve at the times of
-    its first coordinate.
+    its first coordinate. The rows that events add are left out of the
+    simulation (event_times=False).
 
     sigma is the experimental error, of the same form as results. Extra
     keyword arguments are passed to scipy.optimize.least_squares.
@@ -31,7 +32,7 @@ def fit_result(
     save_at = UnitsHandler.get_save_at(results)
     fitter = Fitter(
         sim,
-        [lambda sim: sim.solve(save_at=save_at)],
+        [lambda sim: sim.solve(save_at=save_at, event_times=False)],
         [results],
         p0=p0,
         scales=1 if scale is None else scale,

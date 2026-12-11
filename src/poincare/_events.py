@@ -67,6 +67,9 @@ class LoweredEvent:
     "Generated to lock a condition. Its changes are made by the mode update."
     changes_state: bool = False
     "Whether a user event changes something, so the output shows the jump."
+    zero_side: float = 0.0
+    """For a mode, the sign reported when g is exactly 0: the side where the
+    comparison has its value at g = 0. A g that stays at 0 is then not a crossing."""
 
 
 @dataclass
@@ -203,6 +206,11 @@ def _piecewise_info(value: Any):
     return info
 
 
+# The sign of g = a - b on the side where the comparison has its value at a == b:
+# a > b is false at a == b, like a < b, so a > b reports a negative g there.
+_ZERO_SIDE = {"gt": -1.0, "lt": 1.0, "ge": 1.0, "le": -1.0}
+
+
 def _is_comparison(value: Any) -> bool:
     if not isinstance(value, Boolean):
         return False
@@ -238,7 +246,8 @@ def lock_conditions(expressions: Iterable[Any]) -> tuple[list[Any], Locking]:
             i = len(modes)
             mode = modes[comparison] = hidden_parameter(None, f"_mode_{i}", 0)
             locking.modes.append((mode, comparison))
-            a, b = get_symbolite_info(get_symbolite_info(comparison).value).args
+            call = get_symbolite_info(get_symbolite_info(comparison).value)
+            a, b = call.args
             locking.events.append(
                 LoweredEvent(
                     name=f"_mode_{i}",
@@ -247,6 +256,7 @@ def lock_conditions(expressions: Iterable[Any]) -> tuple[list[Any], Locking]:
                     terminal=False,
                     assignments={},
                     internal=True,
+                    zero_side=_ZERO_SIDE.get(get_symbolite_info(call.func).name, 0.0),
                 )
             )
         return mode > 0.5

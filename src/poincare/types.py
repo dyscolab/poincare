@@ -21,13 +21,13 @@ from typing import get_type_hints as get_annotations
 import numpy as np
 import pint
 import xarray as xr
-from symbolite import Real
+from symbolite import Real, real
 from symbolite import abstract as libabstract
 from symbolite.abstract import Boolean
 from symbolite.core import Value
 from symbolite.core.call import Call
 from symbolite.core.symbolite_object import get_symbolite_info
-from symbolite.ops import substitute, translate
+from symbolite.ops import as_code, substitute, translate, yield_named
 
 from . import units
 from ._node import Node, NodeMapper
@@ -431,12 +431,56 @@ def strip_equation_group(
 _RISING = {"gt": 1.0, "ge": 1.0, "lt": -1.0, "le": -1.0, "eq": 0.0}
 
 
+def _call_parts(value: Any) -> tuple[str, str, tuple[Any, ...]] | None:
+    """Namespace, name and arguments of a symbolic call, or None."""
+    inner = get_symbolite_info(value).value
+    if not isinstance(inner, Call):
+        return None
+    info = get_symbolite_info(inner)
+    func = get_symbolite_info(info.func)
+    return func.namespace, func.name, info.args
+
+
+def _positive_when_true(condition: Any) -> Real:
+    """An expression that is positive exactly where a condition is true.
+
+    Comparisons ``a > b`` and ``a < b`` give ``a - b`` and ``b - a``,
+    ``c1 & c2`` the minimum of both, ``c1 | c2`` the maximum, and ``~c`` the
+    negation. The result crosses zero upwards when the condition becomes true.
+    """
+    parts = _call_parts(condition) if isinstance(condition, Boolean) else None
+    match parts:
+        case ("real", "gt" | "ge", (a, b)):
+            return a - b
+        case ("real", "lt" | "le", (a, b)):
+            return b - a
+        case ("boolean", "and_" | "or_" as name, (c1, c2)):
+            g1, g2 = _positive_when_true(c1), _positive_when_true(c2)
+            # Raises DimensionalityError if the two sides have different units.
+            units.try_eval_units(g1 - g2)
+            return (real.min if name == "and_" else real.max)(g1, g2)
+        case ("boolean", "not_", (c,)):
+            return -_positive_when_true(c)
+    raise TypeError(
+        "a combined Event trigger can only use <, <=, >, >= and &, |, ~; "
+        f"got {_show(condition)}"
+    )
+
+
+def _show(expr) -> str:
+    """Code for expr with the names of the components, not their default values."""
+    names = {x: Real(str(x)) for x in yield_named(expr) if isinstance(x, Node)}
+    return as_code(substitute(expr, names))
+
+
 def _normalize_trigger(
     trigger: Any, direction: float | None
 ) -> tuple[Real | Number, float]:
     """Return g and the direction of the crossing that fires the event.
 
     A comparison ``a > b`` fires when it becomes true: g = a - b, rising.
+    A combination of comparisons with ``&``, ``|`` and ``~`` also fires when it
+    becomes true, with g from :func:`_positive_when_true`.
     """
     if isinstance(trigger, Boolean):
         if direction is not None:
@@ -444,16 +488,15 @@ def _normalize_trigger(
                 "direction cannot be given with a comparison trigger, "
                 "which already sets it: use `a > b` for rising and `a < b` for falling"
             )
-        value = get_symbolite_info(trigger).value
-        if isinstance(value, Call):
-            info = get_symbolite_info(value)
-            func = get_symbolite_info(info.func)
-            if func.namespace == "real" and func.name in _RISING:
-                a, b = info.args
-                return a - b, _RISING[func.name]
+        match _call_parts(trigger):
+            case ("real", name, (a, b)) if name in _RISING:
+                return a - b, _RISING[name]
+            case ("boolean", "and_" | "or_" | "not_", _):
+                return _positive_when_true(trigger), 1.0
         raise TypeError(
-            "the trigger of an Event must be a comparison (a > b, a < b, a.eq(b)) "
-            f"or an expression that crosses zero, got {trigger}"
+            "the trigger of an Event must be a comparison (a > b, a < b, a.eq(b)), "
+            "a combination of comparisons with &, | and ~, "
+            f"or an expression that crosses zero, got {_show(trigger)}"
         )
     if isinstance(trigger, bool) or not isinstance(trigger, Real | Number):
         raise TypeError(
@@ -471,6 +514,9 @@ class Event(Node):
         A comparison, which fires the event when it becomes true:
         ``h < 0`` fires when h falls below 0, and ``T > T_high`` when T rises
         above T_high. ``a.eq(b)`` fires on crossings in either direction.
+        Comparisons combined with ``&``, ``|`` and ``~`` fire when the
+        combination becomes true: ``(t > 1) & (x < 2)``. Their sides must
+        have the same units, since g is the minimum or maximum of them.
         Alternatively, an expression g that fires the event when it crosses zero,
         in the direction given by ``direction``.
         Being true at the initial time does not fire an event,

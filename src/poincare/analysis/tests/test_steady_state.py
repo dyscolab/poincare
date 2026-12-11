@@ -1,4 +1,5 @@
 import numpy as np
+from symbolite import real
 
 from ... import (
     Parameter,
@@ -29,6 +30,25 @@ class Bistable(System):
 
 rtol = 0.01
 atol = 0.1
+
+
+class LockedRate(System):
+    # The rate switches at x = 0 (a locked condition), the steady state is still r.
+    x: Variable = initial(default=-1)
+
+    r: Parameter = assign(default=1)
+
+    eq = x.derive() << -(x - r) * real.piecewise((1, x > 0), 2)
+
+
+def test_sweep_up_down_with_locked_condition():
+    sim = Simulator(LockedRate)
+    r_values = np.arange(-2, 2.1, 1)
+    result = SteadyState().sweep_up_and_down(
+        sim, variable=LockedRate.r, values=r_values
+    )
+    expected = np.array([r_values, r_values]).T
+    np.testing.assert_allclose(result["x"].to_numpy(), expected, atol=atol)
 
 
 def test_sweep():

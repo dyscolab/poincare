@@ -141,6 +141,10 @@ class Room(System):
   attribute of the `System`, like an equation.
   - A **comparison trigger** sets the direction: `>`/`>=` fire on rising crossings,
     `<`/`<=` on falling ones, `==` on both. Passing `direction` with it is a `TypeError`.
+  - A **combined trigger** joins comparisons with `&`, `|` and `~`
+    (`Event((x > 1) & (t > 2), ...)`) and fires when the combination becomes true. Other
+    boolean operators (`^`, `==`) raise `TypeError`. A combination that is true only for a
+    short time can fall inside one solver step and be missed: pass `max_step` to the solver.
   - A **real-valued trigger** `g` fires when `g` crosses 0. `direction` is scipy's: `1`
     rising, `-1` falling, `0` (default) both.
   - Triggers fire on **crossings**, never on a condition that is already true at the start.
@@ -155,7 +159,11 @@ class Room(System):
     Counts (`terminal=3`) are not supported yet.
 - The output has **two rows at each change**: the values just before it at the event time,
   then the values after it at the restart time (slightly later). Terminal events add a row
-  at the stop time.
+  at the stop time. `solve(..., event_times=False)` (or `with_times(event_times=False)`)
+  leaves these rows out (only the solver or `save_at` times); `fit_result` does this.
+- `ds.attrs["events"]` maps each event's name to the times it fired (`ds.attrs["events"]
+  ["bounce"]`), in the units of `save_at` (a numpy array without units). Locked
+  conditions are not listed, and the key is missing when the system has no events.
 - Events are compiled with the system: `with_values` still works on thresholds and on the
   parameters events change. A parameter that depends on one that events change (for
   example `p2 = 2 * p1`) follows it, and setting it with `with_values` raises `ValueError`.
@@ -163,6 +171,7 @@ class Room(System):
   `implementation="numbalsoda"` and `LSODA(implementation="odeint")` raise `TypeError`.
 - Repeated firing at the same time (sliding mode, Zeno behaviour) raises `RuntimeError`
   naming the events.
+- `RebopSimulator` (stochastic) does not support events and raises `TypeError`.
 - **`real.piecewise((v1, c1), (v2, c2), ..., otherwise)`** picks the first value whose
   condition holds. `real.where(c, a, b)` is the two-branch shorthand, and `~c` negates a
   condition.
@@ -216,7 +225,7 @@ result = sim.solve()
   (`-W ignore`, `warnings.filterwarnings`) while checking results. If you see that
   warning, NaNs or a garbage trajectory, try `solvers.LSODA(..., implementation="LSODA")` (the
   `solve_ivp` path), `solvers.Radau` or `solvers.BDF`.
-- `with_times(t_span=None, save_at=None)`: **the recommended way to set the simulation
+- `with_times(t_span=None, save_at=None, event_times=None)`: **the recommended way to set the simulation
   times.** It stores them on the simulator, so they carry through the other `with_*` calls
   and `solve()` needs no arguments. `solve(t_span=..., save_at=...)` still works, and each
   argument not passed to `solve` falls back to its stored value independently.
@@ -225,9 +234,15 @@ result = sim.solve()
 - **Debugging:** `prob = sim.create_problem()` exposes `prob.y` and `prob.p` (initial state
   and parameters in base units, ordered like `sim.compiled.variables` / `.parameters`)
   and `prob.rhs(t, y, p, dy)`, so you can evaluate the right-hand side by hand.
+- In newer poincare (not on PyPI yet): `sim.used_variables` and `sim.used_parameters` list
+  the components the simulation uses. `compiled.parameters` also holds parameters
+  generated for events and piecewise (`_mode_0`, ...), which `with_values` rejects;
+  `used_parameters` leaves them out and lists a parameter that events change under its
+  own name. Its value is `prob.p[sim.parameter_index(k)]`. Use these to loop over
+  parameters (to fit or sweep each one, for example).
 - `Simulator(Model, backend="numpy" | "numba" | "jax")`. numpy is the default. numba and
   jax must be installed separately (jax is not available on Windows).
-- `solve(t_span=None, save_at=None, events=(), check_dimensionality=True)` (times default to
+- `solve(t_span=None, save_at=None, events=(), check_dimensionality=True, event_times=None)` (times default to
   those set with `with_times`). The rules below hold wherever the times are given:
   - With units, `save_at` must be a time quantity (`np.linspace(0, 10, 101) * u.s`).
     Without units, it must be a plain array.

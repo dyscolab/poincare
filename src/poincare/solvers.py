@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, Protocol, assert_never
 
 import numpy as np
@@ -57,6 +57,10 @@ class Solution:
     y: Array1d
     t_events: Sequence[Array1d] = ()
     y_events: Sequence[Array1d] = ()
+    event_times: Mapping[str, Array1d] = field(default_factory=dict)
+    "Times at which each event of the system fired, by name."
+    event_rows: Array1d | None = None
+    "Which rows were added at changes and terminal stops (not solver or save_at points)."
 
 
 def _event_names(problem: Problem, events: Sequence[Events]) -> list[str]:
@@ -154,6 +158,17 @@ def _solve_ivp_scipy(
         involved = ", ".join(names[i] for i in error.events)
         new_type = RuntimeError if isinstance(error, EventLoopError) else ValueError
         raise new_type(f"{error} Events: {involved}.") from error
+    except ValueError as error:
+        # scipy's root finding for an event, when a condition stays within rounding
+        # of zero: the solution slides along a threshold or events accumulate.
+        if "f(a) and f(b) must have different signs" not in str(error):
+            raise
+        names = ", ".join(_event_names(problem, events))
+        raise RuntimeError(
+            "an event could not be located: a condition stays within rounding of "
+            "its threshold, which happens when the solution slides along it or "
+            f"events accumulate. Events: {names}."
+        ) from error
     if solution.status == -1:
         raise RuntimeError(solution.message)
 
@@ -163,6 +178,15 @@ def _solve_ivp_scipy(
         transformed = _transform(problem, Solution(t, y))
     else:
         transformed = _transform_segments(problem, solution, t, y, n_raw=len(events))
+
+    transformed = replace(
+        transformed,
+        event_times={
+            e.name: np.asarray(solution.t_events[len(events) + i], dtype=float)
+            for i, e in enumerate(problem.events)
+            if not e.internal
+        },
+    )
 
     if len(events) > 0:
         transformed_events = [
@@ -199,6 +223,7 @@ def _transform_segments(problem: Problem, solution, t, y, *, n_raw: int) -> Solu
             sl = slice(segment.start, segment.stop)
             ts.append(t[sl])
             outs.append(_transform_values(problem, t[sl], y[:, sl], segment.args[0]))
+    n_points = sum(map(len, ts))
 
     user = {
         n_raw + i
@@ -235,9 +260,11 @@ def _transform_segments(problem: Problem, solution, t, y, *, n_raw: int) -> Solu
         return Solution(np.asarray([]), np.empty((0, len(problem.scale))))
     t_all = np.concatenate(ts)
     out_all = np.concatenate(outs, axis=0)
-    # Rows from the changes repeat points of the segments when save_at is None.
+    added = np.arange(t_all.size) >= n_points
+    # Rows from the changes repeat points of the segments when save_at is None:
+    # the first occurrence, a point of a segment, is kept.
     t_unique, index = np.unique(t_all, return_index=True)
-    return Solution(t_unique, out_all[index])
+    return Solution(t_unique, out_all[index], event_rows=added[index])
 
 
 def _transform_values(problem: Problem, t, y, p) -> NDArray:

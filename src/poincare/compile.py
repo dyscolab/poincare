@@ -312,6 +312,8 @@ def build_equation_maps(
             elif isinstance(named, Parameter | Constant):
                 add_to_initials(named, default_of(named))
 
+    expanding: list[Parameter] = []  # parameters whose defaults are being processed
+
     def process_symbol(symbol, *, equation: bool):
         """
         Extracts components from equations, adds them to sets for each type (Independent, Parameter, Variable)
@@ -342,8 +344,15 @@ def build_equation_maps(
                 and named not in lowering.changed
                 and is_dynamic(default_of(named))
             ):
+                if named in expanding:
+                    cycle = [*expanding[expanding.index(named) :], named]
+                    raise ValueError(
+                        "circular definition: " + " -> ".join(map(str, cycle))
+                    )
                 algebraic[named] = default_of(named)
+                expanding.append(named)
                 process_symbol(default_of(named), equation=equation)
+                expanding.pop()
                 add_to_initials(named, default_of(named))
             elif isinstance(named, Constant | Parameter):
                 if equation:
@@ -615,8 +624,13 @@ def compile_diffeq(
 def _compile_event(event: LoweredEvent, libsl: ModuleType) -> CompiledEvent:
     g_func = translate(event.g, libsl=libsl)
 
+    tiny = np.copysign(np.finfo(float).tiny, event.zero_side)
+
     def g(t, y, p):
-        return float(g_func(t, y, p))
+        value = float(g_func(t, y, p))
+        if value == 0 and event.zero_side != 0:
+            return tiny
+        return value
 
     change = None
     if event.assignments is not None:

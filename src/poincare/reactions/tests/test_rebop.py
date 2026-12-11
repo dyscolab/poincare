@@ -241,3 +241,17 @@ def test_rebop_with_times():
 
     with raises(PintError):
         RebopSimulator(Model).with_times(upto_t=1 * u.s, n_points=2).solve()
+
+
+def test_events_raise():
+    from ... import Event, Independent
+
+    class WithEvent(System):
+        t = Independent(default=0)
+        A: Variable = initial(default=10)
+        k: Parameter = assign(default=1)
+        decay = MassAction(reactants=[A], products=[], rate=k)
+        stop = Event(t > 1, {k: 0})
+
+    with raises(TypeError, match="stop"):
+        RebopSimulator(WithEvent)

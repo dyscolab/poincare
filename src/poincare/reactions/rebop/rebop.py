@@ -22,7 +22,15 @@ from ..._node import Node
 from ...compile import depends_on_at_least_one_variable_or_time
 from ...simulator import Components, Simulator
 from ...solvers import Solution, _transform
-from ...types import Constant, Equation, Initial, Number, Parameter, System
+from ...types import (
+    Constant,
+    Equation,
+    Event,
+    Initial,
+    Number,
+    Parameter,
+    System,
+)
 from ..reactions import MassAction, RateLaw, Reactant
 from . import _librebop
 
@@ -38,8 +46,14 @@ class RebopSimulator:
     ):
         for eq in model._yield(Equation):
             raise TypeError("Non reaction equations can't be simulated with rebop")
+        if events := [str(e) for e in model._yield(Event)]:
+            raise TypeError(
+                "Events can't be simulated with rebop yet: "
+                f"{', '.join(events)}. Use Simulator instead."
+            )
         self.model = model
-        self._sim = Simulator(model)
+        # rebop evaluates the rate laws itself: piecewise conditions are not locked.
+        self._sim = Simulator(model, lock_conditions=False)
         self._sim.compiled = dataclasses.replace(self._sim.compiled, func=None)
         self._variable_map = {
             k: str(k).replace(".", "__") for k in self._sim.compiled.variables

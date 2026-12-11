@@ -4,6 +4,7 @@ import xarray as xr
 
 from ... import (
     Derivative,
+    Event,
     Parameter,
     Simulator,
     System,
@@ -122,3 +123,23 @@ def test_fit_steady_state():
         sigma=0.01 * target["x"],
     )
     assert np.isclose(fit[Turnover.k_out], k_out_real, rtol=rtol)
+
+
+class Switch(System):
+    x: Variable = initial(default=1)
+    k: Parameter = assign(default=1)
+    inflow: Parameter = assign(default=0)
+
+    eq = x.derive() << inflow - k * x
+    on = Event(x < 0.5, {inflow: 2})
+
+
+def test_fit_result_with_events():
+    # The event adds rows at a time that depends on k. The fit compares only at the
+    # target's times.
+    sim = Simulator(Switch).with_solver(tight)
+    solution = sim.with_values({Switch.k: 2}).solve(save_at=t)
+    assert solution.sizes["time"] > t.size
+    target = solution.sel(time=t)
+    fit = fit_result(sim, target, p0={Switch.k: 1.5})
+    assert np.isclose(fit[Switch.k], 2, rtol=rtol)

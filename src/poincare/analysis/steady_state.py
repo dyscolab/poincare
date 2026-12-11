@@ -54,7 +54,7 @@ class SteadyState:
                     dims=str(variable),
                     coords={str(variable): values},
                 )
-                for var in [str(var) for var in sim.compiled.variables]
+                for var in [str(var) for var in sim.used_variables]
             }
             | {
                 "time": xr.DataArray(
@@ -82,8 +82,10 @@ class SteadyState:
         class Values(dict):
             def update_from_problem(self, values: dict):
                 prob = sim.with_values(values).create_problem()
-                self.update(zip(sim.compiled.variables, prob.y))
-                self.update(zip(sim.compiled.parameters, prob.p))
+                self.update(zip(sim.used_variables, prob.y))
+                self.update(
+                    (k, prob.p[sim.parameter_index(k)]) for k in sim.used_parameters
+                )
 
             def update_from_result(self, result: xr.DataArray):
                 for k in self.keys():
@@ -120,7 +122,7 @@ class SteadyState:
                         "direction": np.array(names),
                     },
                 )
-                for var in sim.compiled.variables
+                for var in sim.used_variables
             }
         )
 

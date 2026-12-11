@@ -160,3 +160,24 @@ def test_long_lists_are_split():
         for lhs, _ in rows:
             assert lhs in equations
             assert lhs in tables
+
+
+def test_nested_piecewise():
+    # The otherwise value of a piecewise is another piecewise: rows are split at the
+    # separators of the outer cases only.
+    class Model(System):
+        t = Independent(default=0)
+        x: Variable = initial(default=1)
+        a: Parameter = assign(default=1)
+        inner = real.piecewise((a, t > 2), 0)
+        eq = x.derive() << a * real.piecewise((t, t < 1), inner) + long_sum(x, a)
+
+    nested = (
+        r"\begin{cases} 1 & \text{if } t < 1 \\"
+        r" \begin{cases} 2 & \text{if } t > 2 \\ 0 & \text{otherwise} \end{cases}"
+        r" & \text{otherwise} \end{cases}"
+    )
+    inner = r"\begin{cases} 2 & \text{if } t > 2 \\ 0 & \text{otherwise} \end{cases}"
+    assert estimate_width(nested) > estimate_width(inner)
+    output = model_report(Model)
+    assert output.count(r"\begin{cases}") == output.count(r"\end{cases}") >= 2

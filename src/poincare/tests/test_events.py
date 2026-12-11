@@ -4,6 +4,7 @@ import numpy as np
 import pint
 import pytest
 from pytest import mark
+from symbolite import real
 
 from .. import (
     Event,
@@ -263,8 +264,13 @@ def test_invalid_events():
         Event(x > 1, direction=1)
     with pytest.raises(NotImplementedError):
         Event(x > 1, terminal=2)
-    with pytest.raises(TypeError, match="comparison"):
-        Event((x > 1) & (x < 2))
+    with pytest.raises(TypeError, match="combined"):
+        Event((x > 1) & x.eq(2))
+    with pytest.raises(TypeError, match="combination of comparisons"):
+        Event((x > 1) ^ (x < 2))
+    with pytest.raises(pint.DimensionalityError):
+        y = Variable(initial=1 * u.m)
+        Event((x > 1) & (y > 1 * u.m))
     with pytest.raises(TypeError, match="Constant"):
         Event(x > 1, {assign(default=1, constant=True): 2})
     with pytest.raises(pint.DimensionalityError):
@@ -291,3 +297,123 @@ def test_second_order_state_can_be_reset():
     ds = Simulator(Spring).with_solver(SOLVER).solve(save_at=np.linspace(0, 3, 4))
     np.testing.assert_allclose(ds.x.sel(time=3), 0, atol=1e-9)
     assert jumps(ds, "v")[0] == pytest.approx(np.pi / 2)
+
+
+class Window(System):
+    t = Independent(default=0)
+    x: Variable = initial(default=0)
+    n: Variable = initial(default=0)
+    eq_x = x.derive() << 1
+    eq_n = n.derive() << 0
+    # Becomes true at t = 1.5, false again at t = 2.
+    inside = Event((x > 1) & ~(x >= 2) & (t > 1.5), {n: n + 1})
+    # x < 0.5 is true at the start, which is not a crossing: fires at x = 3.
+    outside = Event((x < 0.5) | (x > 3), {n: n + 10})
+
+
+def test_trigger_errors_show_names():
+    class Named(System):
+        y: Variable = initial(default=0)
+        p: Parameter = assign(default=1)
+
+    # Names, not default values (0 == 1).
+    with pytest.raises(TypeError, match="got y == p$"):
+        Event((Named.y > 1) & Named.y.eq(Named.p))
+
+
+def test_combined_trigger():
+    assert Window.inside.direction == 1
+    # A narrow window can fall inside one solver step: limit the step.
+    solver = solvers.LSODA(atol=1e-9, rtol=1e-9, max_step=0.1)
+    ds = Simulator(Window).with_solver(solver).solve(save_at=np.linspace(0, 4, 9))
+    np.testing.assert_allclose(jumps(ds, "n"), [1.5, 3])
+    assert ds.n.values[-1] == 11
+
+
+@mark.parametrize("comparison", ["gt", "ge", "lt", "le"])
+def test_mode_at_threshold(comparison):
+    # x stays exactly at the threshold: the condition does not cross, so its mode
+    # does not switch at every step.
+    class AtThreshold(System):
+        x: Variable = initial(default=0)
+        y: Variable = initial(default=0)
+        eq_x = x.derive() << -x
+        eq_y = y.derive() << real.piecewise((1, getattr(real, comparison)(x, 0)), 2)
+
+    ds = Simulator(AtThreshold).solve(save_at=np.linspace(0, 1, 3))
+    rate = 1 if comparison in ("ge", "le") else 2
+    np.testing.assert_allclose(ds.y, rate * np.linspace(0, 1, 3))
+
+
+def test_event_times_in_attrs():
+    ds = Simulator(Ball).with_solver(SOLVER).solve(save_at=np.linspace(0, 3, 4) * u.s)
+    times = ds.attrs["events"]["bounce"]
+    assert times.units == u.s
+    np.testing.assert_allclose(times.magnitude, bounce_times(len(times)), rtol=1e-6)
+    # The times follow the units of save_at.
+    ds = Simulator(Ball).with_solver(SOLVER).solve(save_at=np.linspace(0, 3, 4) * u.ms)
+    assert ds.attrs["events"]["bounce"].units == u.ms
+    assert ds.attrs["events"]["bounce"].size == 0  # never fired within 3 ms
+
+
+def test_event_times_terminal_and_without_units():
+    ds = Simulator(Decay).with_solver(SOLVER).solve(save_at=np.linspace(0, 2, 5))
+    times = ds.attrs["events"]["half"]
+    assert isinstance(times, np.ndarray)
+    np.testing.assert_allclose(times, [np.log(2)], rtol=1e-6)
+
+
+def test_no_event_attrs_for_locked_conditions():
+    class Pulse(System):
+        t = Independent(default=0)
+        x: Variable = initial(default=0)
+        eq = x.derive() << real.piecewise((1, t < 1), 0)
+
+    ds = Simulator(Pulse).solve(save_at=np.linspace(0, 2, 3))
+    assert "events" not in ds.attrs
+
+
+def test_event_times_option():
+    save_at = np.linspace(0, 3, 4) * u.s
+    sim = Simulator(Ball).with_solver(SOLVER)
+    with_rows = sim.solve(save_at=save_at)
+    without = sim.solve(save_at=save_at, event_times=False)
+    n_bounces = with_rows.attrs["events"]["bounce"].size
+    assert with_rows.sizes["time"] == save_at.size + 2 * n_bounces
+    np.testing.assert_allclose(without.time.pint.magnitude, save_at.magnitude)
+    np.testing.assert_allclose(
+        without.h.pint.magnitude,
+        with_rows.h.sel(time=save_at).pint.magnitude,
+    )
+    # The times are still listed.
+    np.testing.assert_array_equal(
+        without.attrs["events"]["bounce"], with_rows.attrs["events"]["bounce"]
+    )
+
+
+def test_event_times_option_terminal():
+    ds = (
+        Simulator(Decay)
+        .with_solver(SOLVER)
+        .solve(save_at=np.linspace(0, 2, 5), event_times=False)
+    )
+    np.testing.assert_allclose(ds.time, [0, 0.5])
+    np.testing.assert_allclose(ds.attrs["events"]["half"], [np.log(2)], rtol=1e-6)
+
+
+def test_used_parameters():
+    class Switching(System):
+        x: Variable = initial(default=1)
+        k: Parameter = assign(default=1)
+        j: Parameter = assign(default=2)
+        eq = x.derive() << -k * x * real.piecewise((j, x > 0.5), 1)
+        ev = Event(x < 0.3, {k: 2 * x})
+
+    sim = Simulator(Switching)
+    assert set(sim.compiled.hidden) <= set(sim.compiled.parameters)
+    assert len(sim.compiled.hidden) > 0
+    assert set(sim.used_parameters) == {Switching.k, Switching.j}
+    assert sim.used_variables == [Switching.x]
+    p = sim.with_values({Switching.k: 3}).create_problem().p
+    assert p[sim.parameter_index(Switching.k)] == 3
+    assert p[sim.parameter_index(Switching.j)] == 2

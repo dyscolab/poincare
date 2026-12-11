@@ -202,6 +202,8 @@ def _read_environment(tokens: list[str], start: int) -> tuple[str, list[str], in
     """
     name, i = _read_group(tokens, start)
     body_start = i
+    # Rows are split at the separators of this environment, not of nested ones.
+    rows, row_start = [], i
     depth = 1
     while i < len(tokens):
         if tokens[i] == "\\begin":
@@ -210,12 +212,15 @@ def _read_environment(tokens: list[str], start: int) -> tuple[str, list[str], in
             depth -= 1
             if depth == 0:
                 break
+        elif tokens[i] == "\\\\" and depth == 1:
+            rows.append("".join(tokens[row_start:i]))
+            row_start = i + 1
         i += 1
+    rows.append("".join(tokens[row_start:i]))
     body = "".join(tokens[body_start:i])
     _, end = _read_group(tokens, i + 1)
     text = f"\\begin{{{name}}}{body}\\end{{{name}}}"
-    rows = [row.replace("&", " ") for row in body.split("\\\\")]
-    return text, rows, end
+    return text, [row.replace("&", " ") for row in rows], end
 
 
 def _read_group(tokens: list[str], start: int) -> tuple[str, int]:

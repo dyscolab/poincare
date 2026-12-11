@@ -82,7 +82,7 @@ class Oscillations:
         )  # Units compatible wrapper for np.arange
         if variables is None:
             try:
-                used_vars = list(sim.compiled.variables)
+                used_vars = sim.used_variables
             except AttributeError:
                 used_vars = list(type(sim.model).variables.index)
         elif isinstance(variables, Iterable):
