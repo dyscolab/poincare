@@ -100,7 +100,10 @@ def estimate_height(latex: str) -> int:
     i = 0
     while i < len(tokens):
         i += 1
-        if tokens[i - 1] in ("\\frac", "\\dfrac"):
+        if tokens[i - 1] == "\\begin":
+            _, rows, i = _read_environment(tokens, i)
+            height = max(height, sum(estimate_height(r) for r in rows))
+        elif tokens[i - 1] in ("\\frac", "\\dfrac"):
             numerator, i = _read_group(tokens, i)
             denominator, i = _read_group(tokens, i)
             stacked = estimate_height(numerator) + estimate_height(denominator)
@@ -138,6 +141,10 @@ def _yield_units(latex: str, width: float) -> Iterator[_Unit]:
             delimiter = tokens[i]
             i += 1
             yield _Unit(token + delimiter, 5, depth=1 if token == "\\left" else -1)
+        elif token == "\\begin":
+            # An environment, such as the cases of a piecewise, is not broken.
+            text, rows, i = _read_environment(tokens, i)
+            yield _Unit(text, max(estimate_width(r) for r in rows) + 10)
         elif token in ("\\frac", "\\dfrac"):
             numerator, i = _read_group(tokens, i)
             denominator, i = _read_group(tokens, i)
@@ -186,6 +193,29 @@ def _yield_units(latex: str, width: float) -> Iterator[_Unit]:
             if i > 1 and tokens[i - 2] == "," and token == "\\quad":
                 penalty = 1
             yield _Unit(token, _token_width(token), penalty)
+
+
+def _read_environment(tokens: list[str], start: int) -> tuple[str, list[str], int]:
+    """Read an environment after its \\begin token.
+
+    Returns its text, the text of its rows, and the index of the token after it.
+    """
+    name, i = _read_group(tokens, start)
+    body_start = i
+    depth = 1
+    while i < len(tokens):
+        if tokens[i] == "\\begin":
+            depth += 1
+        elif tokens[i] == "\\end":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    body = "".join(tokens[body_start:i])
+    _, end = _read_group(tokens, i + 1)
+    text = f"\\begin{{{name}}}{body}\\end{{{name}}}"
+    rows = [row.replace("&", " ") for row in body.split("\\\\")]
+    return text, rows, end
 
 
 def _read_group(tokens: list[str], start: int) -> tuple[str, int]:

@@ -10,6 +10,7 @@ so everything here applies to them too. Notes marked **Newer than 1.2.0** descri
 - [Equations](#equations)
 - [Parameters, constants and functions](#parameters-constants-and-functions)
 - [Composition (subsystems)](#composition-subsystems)
+- [Events and piecewise](#events-and-piecewise)
 - [Simulator](#simulator)
 - [Results](#results)
 - [Reaction primitives](#reaction-primitives)
@@ -118,6 +119,60 @@ class DampedOscillator(System):
 - You can reuse one subsystem class many times (chains, networks). Each instance is
   independent unless linked.
 
+## Events and piecewise
+
+**Newer than 1.3.1** (not on PyPI yet). Worked example:
+[poincare_events.py](../examples/poincare_events.py).
+
+```python
+from poincare import Event
+from symbolite import real
+
+
+class Room(System):
+    T: Variable = initial(default=20)
+    heater: Parameter = assign(default=1)
+    eq = T.derive() << -0.1 * (T - 10) + 3 * heater
+    turn_on = Event(T < 18, {heater: 1})  # fires when T crosses 18 downwards
+    turn_off = Event(T > 22, {heater: 0})  # fires when T crosses 22 upwards
+```
+
+- `Event(trigger, changes={}, *, direction=None, terminal=False, frozen=False)` is a class
+  attribute of the `System`, like an equation.
+  - A **comparison trigger** sets the direction: `>`/`>=` fire on rising crossings,
+    `<`/`<=` on falling ones, `==` on both. Passing `direction` with it is a `TypeError`.
+  - A **real-valued trigger** `g` fires when `g` crosses 0. `direction` is scipy's: `1`
+    rising, `-1` falling, `0` (default) both.
+  - Triggers fire on **crossings**, never on a condition that is already true at the start.
+  - `changes` maps `Variable`s, `Derivative`s (below the equation order) and `Parameter`s to
+    new values. All right-hand sides use the values from just before the event.
+    Several events at the same time apply together; two that set the same component to
+    different values raise an error.
+  - Variables and derivatives are reset once. A changed `Parameter` **follows** its new
+    expression (`{F: k * x**2}` keeps tracking `x`). `frozen=True` evaluates it once at the
+    event time (SBML semantics).
+  - `terminal=True` stops the simulation at the event (after applying its changes).
+    Counts (`terminal=3`) are not supported yet.
+- The output has **two rows at each change**: the values just before it at the event time,
+  then the values after it at the restart time (slightly later). Terminal events add a row
+  at the stop time.
+- Events are compiled with the system: `with_values` still works on thresholds and on the
+  parameters events change. A parameter that depends on one that events change (for
+  example `p2 = 2 * p1`) follows it, and setting it with `with_values` raises `ValueError`.
+- Events need the `solve_ivp` solvers (`LSODA`, `RK45`, `Radau`, …).
+  `implementation="numbalsoda"` and `LSODA(implementation="odeint")` raise `TypeError`.
+- Repeated firing at the same time (sliding mode, Zeno behaviour) raises `RuntimeError`
+  naming the events.
+- **`real.piecewise((v1, c1), (v2, c2), ..., otherwise)`** picks the first value whose
+  condition holds. `real.where(c, a, b)` is the two-branch shorthand, and `~c` negates a
+  condition.
+  - Conditions on time or state are turned into internal events (`_mode_0`, …), so the
+    solver restarts at each switch instead of stepping over the kink.
+    `Simulator(Model, lock_conditions=False)` turns this off.
+  - All branches are evaluated, so guard against invalid values in unused branches (for
+    example a `log` of a negative number).
+- `model_report` and the system table list the events.
+
 ## Simulator
 
 ```python
@@ -183,7 +238,9 @@ result = sim.solve()
     afterwards (works in every version). Passing `t_span=(0, t_end)` also works in newer
     versions. In 1.2.0, the default `LSODA` ignores an explicit `t_span` starting at 0
     when `save_at` starts later.
-  - `events` takes `scipy_events` events (`Event(condition=..., terminal=True)`).
+  - `events` takes `scipy_events` events (`scipy_events.Event(condition=..., terminal=True)`),
+    evaluated on the raw state (the output gets an `event` data variable). For events that are
+    part of the model, use `poincare.Event` (see [Events and piecewise](#events-and-piecewise)).
 - `sim.interact(values={Model.k: (0, 10, 0.1)}, save_at=...)` (newer versions also take the
   times from `with_times`) gives ipywidgets sliders in
   Jupyter. In marimo, put a `mo.ui.slider` value into `with_values` instead.

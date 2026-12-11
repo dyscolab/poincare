@@ -8,7 +8,14 @@ from typing import TYPE_CHECKING, Literal, Protocol, assert_never
 import numpy as np
 from numpy.typing import NDArray
 from scipy import integrate
-from scipy_events import Events, solve_ivp
+from scipy_events import (
+    ChangeWhen,
+    Event,
+    EventLoopError,
+    Events,
+    SimultaneousChangeError,
+    solve_ivp,
+)
 
 from .types import Array1d
 
@@ -52,6 +59,66 @@ class Solution:
     y_events: Sequence[Array1d] = ()
 
 
+def _event_names(problem: Problem, events: Sequence[Events]) -> list[str]:
+    return [
+        *(f"events[{i}]" for i in range(len(events))),
+        *(e.name for e in problem.events),
+    ]
+
+
+def _system_events(problem: Problem) -> list[Events]:
+    """scipy_events events for the events compiled with the system."""
+
+    def condition(g):
+        def condition(t, y, p, dy):
+            return g(t, y, p)
+
+        return condition
+
+    def change(func):
+        def change(t, y, args):
+            p, dy = args
+            if func is None:
+                return y, args
+            y, p = func(t, y, p)
+            return y, (p, dy)
+
+        return change
+
+    out: list[Events] = []
+    for e in problem.events:
+        if e.change is None and not e.internal:
+            out.append(
+                Event(
+                    condition=condition(e.g),
+                    terminal=e.terminal,
+                    direction=e.direction,
+                )
+            )
+        else:
+            out.append(
+                ChangeWhen(
+                    condition=condition(e.g),
+                    change=change(e.change),
+                    direction=e.direction,
+                    terminal=e.terminal,
+                )
+            )
+    return out
+
+
+def _after_changes(problem: Problem):
+    mode_init = problem.mode_init
+    if mode_init is None:
+        return None
+
+    def after_changes(t, y, args):
+        p, dy = args
+        return y, (mode_init(t, y, p), dy)
+
+    return after_changes
+
+
 def _solve_ivp_scipy(
     problem: Problem,
     method: type[integrate.OdeSolver],
@@ -69,47 +136,46 @@ def _solve_ivp_scipy(
         # new array instead of the shared dy buffer.
         return _rhs(t, y, p, np.empty_like(y))
 
-    solution = solve_ivp(
-        rhs,
-        problem.t,
-        problem.y,
-        method=method,
-        t_eval=save_at,
-        args=(problem.p, dy),
-        events=events,
-        **options,
-    )
+    all_events = [*events, *_system_events(problem)]
+    try:
+        solution = solve_ivp(
+            rhs,
+            problem.t,
+            problem.y,
+            method=method,
+            t_eval=save_at,
+            args=(problem.p, dy),
+            events=all_events,
+            after_changes=_after_changes(problem),
+            **options,
+        )
+    except (EventLoopError, SimultaneousChangeError) as error:
+        names = _event_names(problem, events)
+        involved = ", ".join(names[i] for i in error.events)
+        new_type = RuntimeError if isinstance(error, EventLoopError) else ValueError
+        raise new_type(f"{error} Events: {involved}.") from error
     if solution.status == -1:
         raise RuntimeError(solution.message)
-    if len(solution.t >= 1):
-        transformed = _transform(
-            problem,
-            Solution(
-                np.asarray(solution.t),
-                np.asarray(solution.y),
-                solution.t_events,
-                solution.y_events,
-            ),
-        )
+
+    t = np.asarray(solution.t)
+    y = np.asarray(solution.y).reshape(len(problem.y), -1)
+    if len(problem.events) == 0:
+        transformed = _transform(problem, Solution(t, y))
     else:
-        transformed = Solution(
-            np.asarray([]),
-            np.asarray([]),
-            [],
-            [],
-        )
+        transformed = _transform_segments(problem, solution, t, y, n_raw=len(events))
+
     if len(events) > 0:
         transformed_events = [
             _transform(
                 problem,
                 solution=Solution(
-                    np.asarray(t),
-                    np.asarray(y).T,
-                    [],
-                    [],
+                    np.asarray(t_event),
+                    np.asarray(y_event).reshape(-1, len(problem.y)).T,
                 ),
             )
-            for t, y in zip(solution.t_events, solution.y_events)
+            for t_event, y_event in zip(
+                solution.t_events[: len(events)], solution.y_events[: len(events)]
+            )
         ]
         transformed = replace(
             transformed,
@@ -117,6 +183,66 @@ def _solve_ivp_scipy(
             y_events=[event.y for event in transformed_events],
         )
     return transformed
+
+
+def _transform_segments(problem: Problem, solution, t, y, *, n_raw: int) -> Solution:
+    """Transform each segment with its parameters, and add rows at user changes.
+
+    At every change made by an event of the system, the output has the values
+    from before the change at the event time and the values from after it at the
+    time where the integration restarted, so the time index stays increasing.
+    A terminal event adds a row at the time where it stopped the integration.
+    """
+    ts, outs = [], []
+    for segment in solution.segments:
+        if segment.stop > segment.start:
+            sl = slice(segment.start, segment.stop)
+            ts.append(t[sl])
+            outs.append(_transform_values(problem, t[sl], y[:, sl], segment.args[0]))
+
+    user = {
+        n_raw + i
+        for i, e in enumerate(problem.events)
+        if e.changes_state and e.change is not None
+    }
+    for record in solution.changes:
+        if user.isdisjoint(record.events):
+            continue
+        for t_row, y_row, args in (
+            (record.t, record.y, record.args),
+            (record.t_after, record.y_after, record.args_after),
+        ):
+            t_row = np.atleast_1d(t_row)
+            ts.append(t_row)
+            outs.append(
+                _transform_values(
+                    problem, t_row, np.asarray(y_row).reshape(-1, 1), args[0]
+                )
+            )
+
+    if solution.status == 1 and solution.segments:
+        # A terminal event without changes leaves no record: add the stop row.
+        args = solution.segments[-1].args
+        for i, e in enumerate(problem.events):
+            t_events = solution.t_events[n_raw + i]
+            if e.terminal and e.change is None and np.size(t_events) > 0:
+                t_row = np.atleast_1d(t_events[-1])
+                y_row = np.asarray(solution.y_events[n_raw + i][-1]).reshape(-1, 1)
+                ts.append(t_row)
+                outs.append(_transform_values(problem, t_row, y_row, args[0]))
+
+    if len(ts) == 0:
+        return Solution(np.asarray([]), np.empty((0, len(problem.scale))))
+    t_all = np.concatenate(ts)
+    out_all = np.concatenate(outs, axis=0)
+    # Rows from the changes repeat points of the segments when save_at is None.
+    t_unique, index = np.unique(t_all, return_index=True)
+    return Solution(t_unique, out_all[index])
+
+
+def _transform_values(problem: Problem, t, y, p) -> NDArray:
+    out = np.empty((np.size(t), len(problem.scale)))
+    return problem.transform(t, y, p, out.T).T
 
 
 def _transform(problem: Problem, solution: Solution) -> Solution:
@@ -158,8 +284,11 @@ def _solve_numbalsoda(
     atol: float | NDArray,
     rtol: float | NDArray,
 ):
-    if len(events) > 0:
-        raise TypeError("events are not supported by numbalsoda")
+    if len(events) > 0 or len(problem.events) > 0:
+        raise TypeError(
+            "events are not supported by numbalsoda: "
+            + ", ".join(_event_names(problem, events))
+        )
     if save_at is None:
         raise TypeError("provide an array of evaluation points for numbalsoda")
 
@@ -248,8 +377,11 @@ class LSODA(_Base, solver=integrate.LSODA):
             case "LSODA":
                 return self._LSODA(problem, save_at=save_at, events=events)
             case "odeint":
-                if len(events) > 0:
-                    raise TypeError("events are not supported by odeint")
+                if len(events) > 0 or len(problem.events) > 0:
+                    raise TypeError(
+                        "events are not supported by odeint: "
+                        + ", ".join(_event_names(problem, events))
+                    )
                 if save_at is None:
                     raise TypeError("provide an array of evaluation points for odeint")
                 return self._odeint(problem, save_at=save_at)
@@ -265,7 +397,12 @@ class LSODA(_Base, solver=integrate.LSODA):
                     atol=self.atol,
                 )
             case None:
-                if problem.t[0] != 0 or save_at is None or len(events) > 0:
+                if (
+                    problem.t[0] != 0
+                    or save_at is None
+                    or len(events) > 0
+                    or len(problem.events) > 0
+                ):
                     return self._LSODA(problem, save_at=save_at, events=events)
                 else:
                     return self._odeint(problem, save_at=save_at)

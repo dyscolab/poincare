@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `Event(trigger, changes, *, direction, terminal, frozen)`, declared in a `System` like an equation. A comparison trigger (`x > 1`) fires on crossings in its direction; a real trigger fires when it crosses zero. Changes reset variables and derivatives, and switch parameters, which follow their new expression unless `frozen=True`. Simultaneous events apply together, and `terminal=True` stops the simulation. The output has the values before and after each change. Events are compiled with the system, so `with_values` still works, and they are listed in reports. Requires `scipy-events` with change semantics (unreleased).
+- `piecewise` and `where` from symbolite can be used in equations. Conditions on time or state are turned into internal events, so solvers restart at each switch. `Simulator(..., lock_conditions=False)` turns this off.
+- fix: `solve(events=...)` with more than one `scipy_events` event raised `TypeError`.
 - `with_values` can change the initial value of a variable whose default depends on other variables, and set initial values to such expressions.
 - fix: defaults that are expressions of numbers only, such as `real.exp(0)`, no longer raise `KeyError`.
 - fix: `with_values` checks units against the units of the default when the default is an expression. Quantities were rejected, and plain numbers were accepted for defaults with units.

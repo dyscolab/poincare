@@ -254,7 +254,7 @@ reusable subsystems): [references/workflows.md](references/workflows.md).
 
 ## References and examples
 
-- [references/poincare.md](references/poincare.md): components, equations, composition,
+- [references/poincare.md](references/poincare.md): components, equations, composition, events,
   Simulator, solvers, results, reports.
 
 - [references/analysis.md](references/analysis.md): steady states, sweeps, bistability,
@@ -278,7 +278,7 @@ reusable subsystems): [references/workflows.md](references/workflows.md).
 
 - `examples/`: runnable, tested scripts that each end with physics checks:
 
-  - `poincare_oscillator.py`, `poincare_steady_state_sweep.py`
+  - `poincare_oscillator.py`, `poincare_steady_state_sweep.py`, `poincare_events.py`
   - `simbio_compartments.py`, `simbio_sbml.py`, `simbio_stochastic.py`
   - `jablonski_quantum_yield.py`, `jablonski_upconversion.py`
 

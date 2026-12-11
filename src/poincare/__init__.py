@@ -5,6 +5,7 @@ from .simulator import Simulator
 from .types import (
     Constant,
     Derivative,
+    Event,
     Independent,
     Parameter,
     System,
@@ -17,6 +18,7 @@ from .units import strip_units
 __all__ = [
     "Constant",
     "Derivative",
+    "Event",
     "Independent",
     "Oscillations",
     "Parameter",

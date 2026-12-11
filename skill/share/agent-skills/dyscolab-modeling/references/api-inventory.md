@@ -17,7 +17,7 @@ packages, so they are only here when the library is installed.
 
 | Module | Names | Reference |
 | --- | --- | --- |
-| `poincare` | `System`, `Variable`, `Derivative`, `Parameter`, `Constant`, `Independent`, `initial`, `assign`, `Simulator`, `SteadyState`, `Oscillations`, `model_report`, `strip_units` *(newer)* | [poincare.md](poincare.md) |
+| `poincare` | `System`, `Variable`, `Derivative`, `Parameter`, `Constant`, `Independent`, `initial`, `assign`, `Simulator`, `SteadyState`, `Oscillations`, `model_report`, `strip_units` *(newer)*, `Event` *(newer)* | [poincare.md](poincare.md) |
 | `poincare.solvers` | `LSODA`, `RK23`, `RK45`, `DOP853`, `Radau`, `BDF` (and the `Solver` protocol) | [poincare.md](poincare.md#simulator) |
 | `poincare.simulator` | `Simulator`, plus the `Components` type alias (Constant | Parameter | Variable | Derivative) | [poincare.md](poincare.md#simulator) |
 | `poincare.analysis` | `SteadyState`, `Oscillations`, `Sweeper`, `fit_result`; *(newer)* `Fitter`, `fit_steady_state`, `make_target` | [analysis.md](analysis.md) |
@@ -50,4 +50,5 @@ column says which newer versions add them.
 | `n_runs` argument on rebop solvers | A loop over seeds + `xr.concat(...).mean("run")` | `n_runs=` on `RebopSimulator.solve` (and the jablonski rebop functions) |
 | `Simulator.with_times`, `RebopSimulator.with_times` | Pass the times to `solve` (`save_at=`, `t_span=`; rebop: `upto_t=`, `n_points=`) | `with_times` (recommended) |
 | `RebopSimulator.with_transform` | Compute derived outputs from the result | `with_transform` |
+| `poincare.Event`, `real.piecewise` / `real.where` | `scipy_events` events passed to `solve(events=...)`, or separate simulations joined by hand | `Event` in the `System`, `piecewise` in equations |
 | A `Parameter` as a reactant (constant species) | Fold the constant into the rate (`rate=k * G_value`) | `Parameter` reactants |

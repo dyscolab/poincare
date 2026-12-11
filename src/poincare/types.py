@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import singledispatch
 from numbers import Number
@@ -23,7 +23,10 @@ import pint
 import xarray as xr
 from symbolite import Real
 from symbolite import abstract as libabstract
+from symbolite.abstract import Boolean
 from symbolite.core import Value
+from symbolite.core.call import Call
+from symbolite.core.symbolite_object import get_symbolite_info
 from symbolite.ops import substitute, translate
 
 from . import units
@@ -425,6 +428,164 @@ def strip_equation_group(
     return node.__class__(*(strip_equation(eq, stripper) for eq in node.equations))
 
 
+_RISING = {"gt": 1.0, "ge": 1.0, "lt": -1.0, "le": -1.0, "eq": 0.0}
+
+
+def _normalize_trigger(
+    trigger: Any, direction: float | None
+) -> tuple[Real | Number, float]:
+    """Return g and the direction of the crossing that fires the event.
+
+    A comparison ``a > b`` fires when it becomes true: g = a - b, rising.
+    """
+    if isinstance(trigger, Boolean):
+        if direction is not None:
+            raise TypeError(
+                "direction cannot be given with a comparison trigger, "
+                "which already sets it: use `a > b` for rising and `a < b` for falling"
+            )
+        value = get_symbolite_info(trigger).value
+        if isinstance(value, Call):
+            info = get_symbolite_info(value)
+            func = get_symbolite_info(info.func)
+            if func.namespace == "real" and func.name in _RISING:
+                a, b = info.args
+                return a - b, _RISING[func.name]
+        raise TypeError(
+            "the trigger of an Event must be a comparison (a > b, a < b, a.eq(b)) "
+            f"or an expression that crosses zero, got {trigger}"
+        )
+    if isinstance(trigger, bool) or not isinstance(trigger, Real | Number):
+        raise TypeError(
+            f"the trigger of an Event must be a comparison or a Real, got {trigger!r}"
+        )
+    return trigger, 0.0 if direction is None else float(np.sign(direction))
+
+
+class Event(Node):
+    """Change components when a condition is met during a simulation.
+
+    Parameters
+    ----------
+    trigger
+        A comparison, which fires the event when it becomes true:
+        ``h < 0`` fires when h falls below 0, and ``T > T_high`` when T rises
+        above T_high. ``a.eq(b)`` fires on crossings in either direction.
+        Alternatively, an expression g that fires the event when it crosses zero,
+        in the direction given by ``direction``.
+        Being true at the initial time does not fire an event,
+        since there is no crossing.
+    changes
+        Mapping from components to their new values, as in
+        ``Simulator.with_values``. Targets can be Variables, Derivatives that are
+        part of the state, and Parameters. Every value is computed with the values
+        from just before the event, and all changes are applied together.
+
+        A Variable or Derivative is reset to the value computed at the event.
+        A Parameter follows the new expression from the event on, for instance
+        ``{F: k * x**2}`` makes F follow k * x**2. With ``frozen=True`` the
+        expression is evaluated at the event and the parameter keeps that number,
+        as in SBML.
+    direction
+        Only for an expression trigger, following scipy's convention:
+        positive fires when g goes from negative to positive, negative the
+        other way, and 0 (the default) on both.
+    terminal
+        Stop the simulation after the event, and after applying its changes.
+    frozen
+        Evaluate parameter changes at the event and keep their values,
+        instead of following the expressions.
+
+    Events that fire at the same time are applied together, all reading the
+    values from before the events, and must not change the same component to
+    different values.
+    """
+
+    trigger: Boolean | Real | Number
+    changes: dict[Variable | Derivative | Parameter, Initial | Value]
+    g: Real | Number
+    direction: float
+    terminal: bool
+    frozen: bool
+
+    def __init__(
+        self,
+        trigger: Boolean | Real | Number,
+        changes: Mapping[Variable | Derivative | Parameter, Initial | Value]
+        | None = None,
+        /,
+        *,
+        direction: float | None = None,
+        terminal: bool = False,
+        frozen: bool = False,
+    ):
+        if not isinstance(terminal, bool):
+            raise NotImplementedError(
+                "terminal must be True or False; stopping after a number of "
+                "occurrences (terminal=n) is not supported yet"
+            )
+        self.trigger = trigger
+        self._direction = direction
+        self.g, self.direction = _normalize_trigger(trigger, direction)
+        self.changes = dict(changes or {})
+        self.terminal = terminal
+        self.frozen = frozen
+
+        for target, value in self.changes.items():
+            if isinstance(target, Constant | Independent):
+                raise TypeError(
+                    f"{target} is a {type(target).__name__} and cannot be "
+                    "changed by an event"
+                )
+            if not isinstance(target, Variable | Derivative | Parameter):
+                raise TypeError(
+                    "events can change Variables, Derivatives and Parameters, "
+                    f"got {target!r}"
+                )
+            units.check_units(target, value)
+
+        # Both sides of the comparison must have compatible units.
+        units.try_eval_units(self.g)
+
+    def _check_targets(self):
+        for target in self.changes:
+            if isinstance(target, Derivative):
+                order = target.variable.equation_order
+                if order is None or target.order >= order:
+                    raise TypeError(
+                        f"{target} is given by its equation and cannot be "
+                        "changed by an event"
+                    )
+
+    def _copy_from(self, parent: Node):
+        mapper = NodeMapper(parent)
+        return self.__class__(
+            substitute(self.trigger, mapper),
+            {mapper.get(k): substitute(v, mapper) for k, v in self.changes.items()},
+            direction=self._direction,
+            terminal=self.terminal,
+            frozen=self.frozen,
+        )
+
+    def __repr__(self):
+        changes = ", ".join(f"{k}: {v}" for k, v in self.changes.items())
+        return f"Event({self.trigger}, {{{changes}}})"
+
+    def __hash__(self) -> int:
+        return super().__hash__()
+
+
+@units.strip_node.register
+def strip_event(node: Event, stripper: units.UnitStripper) -> Event:
+    return node.__class__(
+        stripper.substitute(node.trigger),
+        {stripper.get(k): stripper.substitute(v) for k, v in node.changes.items()},
+        direction=node._direction,
+        terminal=node.terminal,
+        frozen=node.frozen,
+    )
+
+
 @overload
 def assign(
     *,
@@ -580,6 +741,8 @@ def _as_table(self: type[System], *, max_width: int | None) -> Table:
         "parameters": list(self._yield(Parameter | Constant)),
         "equations": list(self._yield(Equation | EquationGroup)),
     }
+    if events := list(self._yield(Event)):
+        types["events"] = events
 
     return Table(
         table=[

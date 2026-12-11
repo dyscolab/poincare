@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 import pint
 from symbolite import Real
+from symbolite.core import Value
 from symbolite.impl import liblatex
 from symbolite.impl.liblatex._latexexpr import LatexExpr
 from symbolite.ops import substitute, translate, yield_named
@@ -15,6 +16,7 @@ from ..compile import build_equation_maps, replace_algebraic_equations
 from ..types import (
     Constant,
     Derivative,
+    Event,
     Independent,
     Node,
     Parameter,
@@ -138,9 +140,57 @@ class ToLatex:
         # Parameters that depend on variables or time are kept separately
         # (algebraics). Unless replaced, the equations refer to them by name,
         # so list them with their defining expression.
-        parameters = sorted({*self.equations.parameters, *self.algebraics}, key=str)
+        # Parameters that only events use are listed too.
+        in_events = {
+            named
+            for event in self.events
+            for value in (event.trigger, *event.changes, *event.changes.values())
+            if isinstance(value, Value)
+            for named in yield_named(value)
+            if isinstance(named, Parameter) and named not in self.algebraics
+        }
+        parameters = sorted(
+            {*self.equations.parameters, *self.algebraics, *in_events}, key=str
+        )
         for x in parameters:
             yield (self._name(x), self._value(x.default), *self._description(x))
+
+    @property
+    def events(self) -> list[Event]:
+        return sorted(self.system._yield(Event), key=str)
+
+    def yield_events(self) -> Iterator[tuple[Latex, Latex, Latex]]:
+        """Name, trigger and changes of each event.
+
+        A Parameter that follows a new expression is written F \\leftarrow e,
+        and a value computed at the event F := e evaluated at t^*.
+        """
+        for event in self.events:
+            trigger = normalize_eq(event.trigger, self.transform, self.system)
+            if not _is_comparison_trigger(event):
+                direction = {1.0: "rising", -1.0: "falling", 0.0: "both"}[
+                    event.direction
+                ]
+                trigger = f"{trigger} = 0\\ \\text{{({direction})}}"
+            changes = []
+            for target, value in event.changes.items():
+                follows = isinstance(target, Parameter) and not event.frozen
+                if follows:
+                    changes.append(
+                        f"{self._name(target)} \\leftarrow {self._value(value)}"
+                    )
+                else:
+                    changes.append(
+                        f"{self._name(target)} := \\left.{self._value(value)}"
+                        "\\right|_{t^*}"
+                    )
+            if event.terminal:
+                changes.append("\\text{stop}")
+            yield (
+                name_to_latex(parent_path(event, self.system, event.name)),
+                trigger,
+                ",\\ ".join(changes) if changes else "-",
+            )
 
     def yield_equations(self) -> Iterator[tuple[Latex, Latex]]:
         for der, eq in self.func.items():
@@ -306,6 +356,30 @@ def parameter_table(
     return make_latex_tables(rows=parameters, headers=headers, format=format)
 
 
+def _is_comparison_trigger(event: Event) -> bool:
+    from symbolite.abstract import Boolean
+
+    return isinstance(event.trigger, Boolean)
+
+
+def events_table(
+    model: type[System],
+    transform: dict | None = None,
+    descriptions: dict | None = None,
+    latex: ToLatex | None = None,
+    format: Literal["latex", "markdown"] = "latex",
+) -> Latex:
+    """Table of the events of the model, or an empty string if it has none."""
+    if latex is None:
+        transform = transform if transform is not None else {}
+        latex = ToLatex(model, transform=transform, descriptions=descriptions)
+    events = list(latex.yield_events())
+    if len(events) == 0:
+        return ""
+    headers = ["Event", "Trigger", "Changes"]
+    return make_latex_tables(rows=events, headers=headers, format=format)
+
+
 def variable_table(
     model: type[System],
     transform: dict | None = None,
@@ -428,8 +502,11 @@ def make_model_report(
 \\begin{document}
 """)
     for title, writer in sections.items():
+        content = writer(model, latex=latex)
+        if content == "":
+            continue
         report.write(f"\\subsection{{{title}}}" + "\n")
-        report.write(writer(model, latex=latex) + "\n\n")
+        report.write(content + "\n\n")
     if standalone:
         report.write("\\end{document}")
 
@@ -440,6 +517,7 @@ default_sections = {
     "Equations": latex_equations,
     "Variables": variable_table,
     "Parameters": parameter_table,
+    "Events": events_table,
 }
 default_packages = ["amsmath", "float"]
 

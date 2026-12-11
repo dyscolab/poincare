@@ -1,0 +1,293 @@
+import pickle
+
+import numpy as np
+import pint
+import pytest
+from pytest import mark
+
+from .. import (
+    Event,
+    Independent,
+    Parameter,
+    Simulator,
+    System,
+    Variable,
+    assign,
+    initial,
+    solvers,
+    strip_units,
+)
+from ..simulator import Backend
+
+u = pint.get_application_registry()
+
+SOLVER = solvers.LSODA(atol=1e-9, rtol=1e-9)
+
+
+class Ball(System):
+    h: Variable = initial(default=1 * u.m)
+    v: Variable = initial(default=0 * u.m / u.s)
+    g: Parameter = assign(default=9.8 * u.m / u.s**2)
+    e: Parameter = assign(default=0.9)
+
+    eq_h = h.derive() << v
+    eq_v = v.derive() << -g
+    bounce = Event(h < 0 * u.m, {v: -e * v})
+
+
+def bounce_times(n, h0=1.0, g=9.8, e=0.9):
+    v1 = np.sqrt(2 * g * h0)
+    times = [np.sqrt(2 * h0 / g)]
+    for k in range(1, n):
+        times.append(times[-1] + 2 * e**k * v1 / g)
+    return np.array(times)
+
+
+def jumps(ds, name):
+    """Times where the output jumps between consecutive rows."""
+    t = ds.time.pint.dequantify().time.values if hasattr(ds, "pint") else ds.time
+    t = np.asarray(t, dtype=float)
+    x = np.asarray(ds[name].pint.dequantify().values, dtype=float)
+    dt = np.diff(t)
+    return t[1:][(dt < 1e-9) & (np.abs(np.diff(x)) > 1e-6)]
+
+
+@mark.parametrize("backend", Backend.__args__)
+def test_bouncing_ball_backends(backend):
+    ds = (
+        Simulator(Ball, backend=backend)
+        .with_solver(SOLVER)
+        .solve(save_at=np.linspace(0, 3, 7) * u.s)
+    )
+    np.testing.assert_allclose(jumps(ds, "v"), bounce_times(4), rtol=1e-4)
+    # The time index stays increasing, with the value before each bounce first.
+    t = np.asarray(ds.time.pint.dequantify().values)
+    assert np.all(np.diff(t) > 0)
+    v = ds.v.pint.dequantify().values
+    before, after = np.nonzero(np.isclose(t, bounce_times(1)[0], rtol=1e-6))[0]
+    assert v[before] < 0 < v[after]
+
+
+@mark.parametrize(
+    "solver",
+    [
+        getattr(solvers, k)
+        for k in solvers.__all__
+        # Explicit low order methods need much smaller steps for this tolerance.
+    ],
+)
+def test_bouncing_ball_solvers(solver):
+    ds = (
+        Simulator(Ball)
+        .with_solver(solver(atol=1e-9, rtol=1e-9))
+        .solve(save_at=np.linspace(0, 3, 7) * u.s)
+    )
+    np.testing.assert_allclose(jumps(ds, "v"), bounce_times(4), rtol=1e-3)
+
+
+class Room(System):
+    T: Variable = initial(default=18)
+    heater: Parameter = assign(default=1)
+    T_low: Parameter = assign(default=19)
+    T_high: Parameter = assign(default=21)
+
+    eq = T.derive() << -0.1 * (T - 10) + 3 * heater
+    turn_on = Event(T < T_low, {heater: 1})
+    turn_off = Event(T > T_high, {heater: 0})
+
+
+def test_thermostat_switching_times():
+    ds = (
+        Simulator(Room)
+        .with_solver(SOLVER)
+        .with_transform({"T": Room.T, "heater": Room.heater})
+        .solve(save_at=np.linspace(0, 20, 3))
+    )
+    # T approaches 40 when heating and 10 otherwise.
+    t_off = 10 * np.log(22 / 19)
+    t_on = t_off + 10 * np.log(11 / 9)
+    t_off_2 = t_on + 10 * np.log(21 / 19)
+    np.testing.assert_allclose(jumps(ds, "heater")[:3], [t_off, t_on, t_off_2])
+    # Parameters in the output follow the changes.
+    heater = ds.heater.sel(time=slice(t_off + 1e-6, t_on - 1e-6)).values
+    np.testing.assert_array_equal(heater, 0)
+
+
+def test_thresholds_with_values():
+    ds = (
+        Simulator(Room)
+        .with_solver(SOLVER)
+        .with_values({Room.T_high: 30})
+        .solve(save_at=np.linspace(0, 40, 3))
+    )
+    t_off = 10 * np.log(22 / 10)
+    np.testing.assert_allclose(jumps(ds, "T").size, 0)
+    assert ds.T.max() == pytest.approx(30, rel=1e-6)
+    assert ds.T.sel(time=t_off, method="nearest") == pytest.approx(30, rel=1e-6)
+
+
+class Decay(System):
+    x: Variable = initial(default=1)
+    eq = x.derive() << -x
+    half = Event(x < 0.5, terminal=True)
+
+
+def test_terminal():
+    ds = Simulator(Decay).with_solver(SOLVER).solve(t_span=(0, 10))
+    assert float(ds.time[-1]) == pytest.approx(np.log(2))
+    assert float(ds.x[-1]) == pytest.approx(0.5)
+
+
+def test_terminal_with_save_at():
+    ds = Simulator(Decay).with_solver(SOLVER).solve(save_at=np.linspace(0, 5, 51))
+    assert float(ds.time[-1]) == pytest.approx(np.log(2))
+    assert float(ds.x[-1]) == pytest.approx(0.5)
+    np.testing.assert_allclose(ds.time[:-1], np.linspace(0, 0.6, 7))
+
+
+class DecayAndReset(System):
+    x: Variable = initial(default=1)
+    eq = x.derive() << -x
+    half = Event(x < 0.5, {x: 2}, terminal=True)
+
+
+def test_terminal_with_changes():
+    ds = Simulator(DecayAndReset).with_solver(SOLVER).solve(t_span=(0, 10))
+    assert float(ds.time[-1]) == pytest.approx(np.log(2))
+    assert float(ds.x[-1]) == 2
+    assert float(ds.x[-2]) == pytest.approx(0.5)
+
+
+class Crossing(System):
+    x: Variable = initial(default=0)
+    eq = x.derive() << 1
+    up = Event(x - 1, direction=1, terminal=True)
+
+
+def test_expression_trigger_with_direction():
+    ds = Simulator(Crossing).with_solver(SOLVER).solve(t_span=(0, 10))
+    assert float(ds.time[-1]) == pytest.approx(1)
+
+
+def test_strip_units_gives_the_same_result():
+    save_at = np.linspace(0, 3, 7)
+    with_units = Simulator(Ball).with_solver(SOLVER).solve(save_at=save_at * u.s)
+    without = Simulator(strip_units(Ball)).with_solver(SOLVER).solve(save_at=save_at)
+    np.testing.assert_allclose(with_units.v.pint.dequantify().values, without.v.values)
+    np.testing.assert_allclose(jumps(without, "v"), bounce_times(4), rtol=1e-4)
+
+
+class TwoBalls(System):
+    a = Ball(e=0.5)
+    b = Ball(e=0.9, h=2 * u.m)
+
+
+def test_events_in_subsystems():
+    ds = (
+        Simulator(TwoBalls)
+        .with_solver(SOLVER)
+        .solve(save_at=np.linspace(0, 2, 3) * u.s)
+    )
+    np.testing.assert_allclose(jumps(ds, "a.v")[:3], bounce_times(3, e=0.5), rtol=1e-4)
+    np.testing.assert_allclose(
+        jumps(ds, "b.v")[:1], bounce_times(1, h0=2, e=0.9), rtol=1e-4
+    )
+
+
+@mark.parametrize("model", [Ball, Room, TwoBalls])
+def test_pickle(model):
+    assert pickle.loads(pickle.dumps(model)) == model
+
+
+def test_table():
+    assert "bounce" in str(Ball)
+
+
+def test_simultaneous_events():
+    class Both(System):
+        t = Independent(default=0)
+        x: Variable = initial(default=0)
+        a: Parameter = assign(default=0)
+        b: Parameter = assign(default=0)
+        eq = x.derive() << a + b
+        set_a = Event(t > 1, {a: 1, b: b + 1}, frozen=True)
+        set_b = Event(t > 1, {b: 2}, frozen=True)
+
+    # set_a and set_b set b to different values at the same time.
+    with pytest.raises(ValueError, match="set_a.*set_b|set_b.*set_a"):
+        Simulator(Both).solve(t_span=(0, 2))
+
+    class Compatible(System):
+        t = Independent(default=0)
+        x: Variable = initial(default=0)
+        a: Parameter = assign(default=0)
+        b: Parameter = assign(default=0)
+        eq = x.derive() << a + b
+        set_a = Event(t > 1, {a: b + 1}, frozen=True)
+        set_b = Event(t > 1, {b: a + 2}, frozen=True)
+
+    ds = (
+        Simulator(Compatible)
+        .with_solver(SOLVER)
+        .with_transform({"a": Compatible.a, "b": Compatible.b, "x": Compatible.x})
+        .solve(t_span=(0, 2))
+    )
+    # Both read the values from before the events.
+    assert float(ds.a[-1]) == 1
+    assert float(ds.b[-1]) == 2
+    assert float(ds.x[-1]) == pytest.approx(3)
+
+
+def test_raw_events_still_work():
+    sim = Simulator(Ball).with_solver(SOLVER)
+
+    def apex(t, y, p, dy):
+        return y[1]  # v, the state is sorted by name: h, v
+
+    ds = sim.solve(save_at=np.linspace(0, 2, 3) * u.s, events=[apex])
+    assert "event" in ds
+
+
+@mark.parametrize("implementation", ["odeint", "numbalsoda"])
+def test_solvers_without_events_raise(implementation):
+    if implementation == "numbalsoda":
+        pytest.importorskip("numbalsoda")
+    sim = Simulator(Ball).with_solver(solvers.LSODA(implementation=implementation))
+    with pytest.raises(TypeError, match="bounce"):
+        sim.solve(save_at=np.linspace(0, 1, 3) * u.s)
+
+
+def test_invalid_events():
+    x = Variable(initial=0)
+    with pytest.raises(TypeError, match="direction"):
+        Event(x > 1, direction=1)
+    with pytest.raises(NotImplementedError):
+        Event(x > 1, terminal=2)
+    with pytest.raises(TypeError, match="comparison"):
+        Event((x > 1) & (x < 2))
+    with pytest.raises(TypeError, match="Constant"):
+        Event(x > 1, {assign(default=1, constant=True): 2})
+    with pytest.raises(pint.DimensionalityError):
+        Event(Variable(initial=1 * u.m) > 1 * u.s)
+    with pytest.raises(pint.DimensionalityError):
+        Event(x > 1, {Variable(initial=1 * u.m): 1 * u.s})
+
+    class HighestDerivative(System):
+        x: Variable = initial(default=0)
+        eq = x.derive() << 1
+        reset = Event(x > 1, {x.derive(): 0})
+
+    with pytest.raises(TypeError, match="equation"):
+        Simulator(HighestDerivative)
+
+
+def test_second_order_state_can_be_reset():
+    class Spring(System):
+        x: Variable = initial(default=1)
+        v = x.derive(initial=0)
+        eq = v.derive() << -x
+        stop = Event(x < 0, {v: 0, x: 0})
+
+    ds = Simulator(Spring).with_solver(SOLVER).solve(save_at=np.linspace(0, 3, 4))
+    np.testing.assert_allclose(ds.x.sel(time=3), 0, atol=1e-9)
+    assert jumps(ds, "v")[0] == pytest.approx(np.pi / 2)
