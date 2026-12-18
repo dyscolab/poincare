@@ -417,3 +417,57 @@ def test_used_parameters():
     p = sim.with_values({Switching.k: 3}).create_problem().p
     assert p[sim.parameter_index(Switching.k)] == 3
     assert p[sim.parameter_index(Switching.j)] == 2
+
+
+class Phase(System):
+    """The phase p returns to 0 each time it reaches 1."""
+
+    r: Parameter = assign(default=1)
+    p: Variable = initial(default=0)
+    x: Variable = initial(default=1)
+    eq_p = p.derive() << r
+    eq_x = x.derive() << -x
+    wrap = Event(p > 1, {p: p - 1})
+
+
+@mark.parametrize("event_times", [True, False])
+@mark.parametrize("solver", solvers.__all__)
+def test_event_at_the_final_time(solver, event_times):
+    # The last event is within rounding of T, on either side of it.
+    sim = Simulator(Phase).with_solver(getattr(solvers, solver)(rtol=1e-8, atol=1e-9))
+    for T in (1, 3, 60):
+        for n in (*range(1, 11), 35, 47, 60):
+            ds = sim.with_values({Phase.r: n / T}).solve(
+                save_at=[0, T], event_times=event_times
+            )
+            assert ds.attrs["events"]["wrap"].size in (n - 1, n)
+            last = ds.sel(time=T)
+            np.testing.assert_allclose(last.x, np.exp(-T), atol=1e-5)
+            # The value before or after the event.
+            assert min(abs(last.p), abs(last.p - 1)) < 1e-6
+            if not event_times:
+                np.testing.assert_array_equal(ds.time, [0, T])
+
+
+class PhaseOnly(System):
+    r: Parameter = assign(default=1)
+    p: Variable = initial(default=0)
+    eq_p = p.derive() << r
+    wrap = Event(p > 1, {p: p - 1})
+
+
+@mark.parametrize("solver", solvers.__all__)
+def test_save_at_the_time_of_an_event(solver):
+    save_at = np.linspace(0, 60, 7)
+    sim = (
+        Simulator(PhaseOnly)
+        .with_solver(getattr(solvers, solver)(rtol=1e-8, atol=1e-9))
+        .with_values({PhaseOnly.r: 2 / 60})
+    )
+    ds = sim.solve(save_at=save_at, event_times=False)
+    np.testing.assert_array_equal(ds.time, save_at)
+    np.testing.assert_allclose(ds.p[[1, 2, 4, 5]], [1 / 3, 2 / 3, 1 / 3, 2 / 3])
+    assert min(abs(ds.p[3]), abs(ds.p[3] - 1)) < 1e-6
+    # The rows of the events are only added to these.
+    with_rows = sim.solve(save_at=save_at)
+    np.testing.assert_array_equal(with_rows.p.sel(time=save_at), ds.p)

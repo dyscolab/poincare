@@ -194,7 +194,7 @@ def lower_events(
     return lowering
 
 
-def _piecewise_info(value: Any):
+def piecewise_info(value: Any):
     if not isinstance(value, real.Real):
         return None
     inner = get_symbolite_info(value).value
@@ -267,7 +267,7 @@ def lock_conditions(expressions: Iterable[Any]) -> tuple[list[Any], Locking]:
         return traversal.KEEP
 
     def rule(node: Any) -> Any:
-        info = _piecewise_info(node)
+        info = piecewise_info(node)
         if info is None:
             return traversal.KEEP
         args = list(info.args)

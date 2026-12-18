@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 from functools import singledispatch
 from typing import TYPE_CHECKING, Any
@@ -160,6 +161,39 @@ def to_base_magnitude(value: pint.Quantity | pint.Unit) -> Any:
     """Magnitude of a quantity, or of one unit, in base units."""
     quantity: pint.Quantity = 1 * value if isinstance(value, pint.Unit) else value
     return quantity.to_base_units().magnitude
+
+
+def select_quantity(*args: Any) -> Any:
+    """First value whose condition is true, for values with units.
+
+    Takes flat ``(value, condition, ..., otherwise)`` arguments, as the piecewise
+    of symbolite backends, which do not accept quantities. The result has the units
+    of the first value with units, whichever is selected. All values must be
+    compatible with them, except for a plain 0 or nan, as in pint additions.
+
+    >>> import pint
+    >>> u = pint.get_application_registry()
+    >>> print(select_quantity(1 * u.m, False, 2 * u.km, True, 0))
+    2000.0 meter
+    >>> print(select_quantity(1 * u.m, False, 0))
+    0 meter
+    """
+    values = [*args[:-1:2], args[-1]]
+    reference = next(v for v in values if isinstance(v, pint.Quantity))
+    quantity, units = type(reference), reference.units
+
+    def convert(value: Any) -> pint.Quantity:
+        if isinstance(value, pint.Quantity):
+            return value.to(units)
+        if value == 0 or math.isnan(value):
+            return quantity(value, units)
+        return quantity(value, "dimensionless").to(units)
+
+    converted = [convert(v) for v in values]
+    for value, condition in zip(converted, args[1:-1:2]):
+        if condition:
+            return value
+    return converted[-1]
 
 
 class _QuantityMagnitudes:

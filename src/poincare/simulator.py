@@ -14,10 +14,12 @@ import xarray as xr
 from numpy.typing import ArrayLike
 from scipy_events import Events
 from symbolite import Real
+from symbolite.core.function import UserFunction
 from symbolite.core.value import Value
 from symbolite.ops import count_named, traversal
 
 from . import solvers
+from ._events import piecewise_info
 from ._node import Node
 from ._utils import eval_content
 from .compile import (
@@ -39,7 +41,7 @@ from .types import (
     System,
     Variable,
 )
-from .units import try_eval_units
+from .units import select_quantity, try_eval_units
 
 if TYPE_CHECKING:
     import ipywidgets
@@ -233,10 +235,27 @@ class Simulator:
 
     def _eval(self, content: Mapping[Any, Any]) -> dict[Any, Any]:
         """Evaluate initial values, parameters and outputs to numbers or quantities."""
-        assert self.compiled.libsl is not None
+        libsl = self.compiled.libsl
+        assert libsl is not None
+
+        def piecewise(*args):
+            if any(isinstance(x, pint.Quantity) for x in args):
+                return select_quantity(*args)
+            return libsl.real.piecewise(*args)
+
+        # The piecewise of the backends does not accept quantities.
+        symbolic_piecewise = UserFunction("piecewise", output_type=Real)
+        symbolic_piecewise.register_impl(piecewise, "default")
+
+        def prepare(value: Any) -> Any:
+            info = piecewise_info(value)
+            if info is not None:
+                return symbolic_piecewise(*info.args)
+            return _exact_to_float(value)
+
         return eval_content(
-            {k: traversal.transform(v, _exact_to_float) for k, v in content.items()},
-            self.compiled.libsl,
+            {k: traversal.transform(v, prepare) for k, v in content.items()},
+            libsl,
             is_root=lambda x: isinstance(x, Number | pint.Quantity),
             is_dependency=lambda x: isinstance(x, Node),
         )

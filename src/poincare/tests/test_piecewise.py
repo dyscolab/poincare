@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pint
 import pytest
 from pytest import mark
 from symbolite import real
@@ -18,6 +19,9 @@ from .. import (
     solvers,
 )
 from ..simulator import Backend
+from ..units import select_quantity
+
+u = pint.get_application_registry()
 
 SOLVER = solvers.LSODA(atol=1e-9, rtol=1e-9)
 
@@ -222,3 +226,40 @@ def test_report_compound_condition():
         "\\left(\\lnot \\left(t < t_{off}\\right) \\land x > 0\\right) \\lor x > 2"
         in report
     )
+
+
+class PulseWithUnits(System):
+    t = Independent(default=0 * u.s)
+    x: Variable = initial(default=0 * u.m)
+    a: Parameter = assign(default=2 * u.m / u.s)
+    q: Parameter = assign(
+        default=real.where(
+            t > 2 * u.s, a, real.where(t > 1 * u.s, 3.6 * u.km / u.hour, 0 * u.m / u.s)
+        )
+    )
+    eq = x.derive() << q
+
+
+@mark.parametrize("lock", [True, False])
+@mark.parametrize("backend", Backend.__args__)
+def test_parameter_with_units(backend, lock):
+    ds = (
+        Simulator(PulseWithUnits, backend=backend, lock_conditions=lock)
+        .with_solver(SOLVER)
+        .with_transform({"x": PulseWithUnits.x, "q": PulseWithUnits.q})
+        .solve(save_at=np.array([0, 0.5, 1.5, 2.5, 3]) * u.s)
+    )
+    x = ds.x.pint.to("m").pint.magnitude
+    q = ds.q.pint.to("m/s").pint.magnitude
+    np.testing.assert_allclose(x, [0, 0, 0.5, 2, 3], atol=1e-5)
+    np.testing.assert_allclose(q, [0, 0, 1, 2, 2], atol=1e-12)
+
+
+def test_select_quantity_checks_every_value():
+    with pytest.raises(pint.DimensionalityError):
+        select_quantity(1 * u.m, True, 1 * u.s)
+    with pytest.raises(pint.DimensionalityError):
+        select_quantity(1 * u.m, True, 3)
+    # The units do not depend on which value is selected.
+    assert select_quantity(1 * u.m, False, 0).units == u.m
+    assert select_quantity(0, True, 1 * u.m).units == u.m

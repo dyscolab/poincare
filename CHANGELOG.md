@@ -29,6 +29,9 @@
 - `Simulator.solve` raises an error if an equation is undefined (NaN) at the initial values, instead of returning NaN.
 - fix: `with_values` changes parameters that only the outputs of `with_transform` use. They kept their default value.
 - The "Missing initial value" error lists every missing value at once instead of only the first.
+- fix: a parameter whose default is a piecewise of quantities, such as `assign(default=real.where(t > 1 * u.s, a, 0 * u.m / u.s))`, raised `TypeError` when solving.
+- fix: an event within rounding of the final time no longer makes the solve fail (`Unexpected istate in LSODA`, `an event could not be located`) or drops the final time from the output. Fixed in `scipy-events` (unreleased).
+- fix: a `save_at` time that coincides with an event is always in the output. It could be missing with `event_times=False`. It has the value from before or after the event, depending on rounding. Fixed in `scipy-events` (unreleased).
 
 ## 1.3.1
 
