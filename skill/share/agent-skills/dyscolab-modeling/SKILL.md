@@ -119,7 +119,8 @@ same arguments to `solve` (`sim.solve(save_at=...)`), which newer versions still
   states inherit them. Use `solvers.LSODA(rtol=1e-8, atol=...)` with `atol` far below the
   smallest value you care about, **measured in SI base units** (1 pL = 1e-15 m³ and
   1e-18 mol are tiny numbers). Check a conserved total to catch a bad tolerance.
-- **`LSODA` can fail silently.** From t = 0 with `save_at` and no events it uses scipy's
+- **`LSODA` can fail silently up to poincare 1.3.1** (newer versions raise `RuntimeError`).
+  From t = 0 with `save_at` and no events it uses scipy's
   `odeint`. With few, widely spaced `save_at` points that hits a step limit, warns
   `Excess work done` and returns wrong values. Use `solvers.LSODA(..., implementation="LSODA")`
   for long runs, and never hide warnings (`-W ignore`) while checking results.

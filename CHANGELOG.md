@@ -34,6 +34,9 @@
 - fix: an event within rounding of the final time no longer makes the solve fail (`Unexpected istate in LSODA`, `an event could not be located`) or drops the final time from the output. Fixed in `scipy-events` (unreleased).
 - fix: a `save_at` time that coincides with an event is always in the output. It could be missing with `event_times=False`. It has the value from before or after the event, depending on rounding. Fixed in `scipy-events` (unreleased).
 - fix: a piecewise condition kept a wrong value after an event reset a variable to the threshold of the condition, or slightly past it: `Event(x > 1, {x: 1})` with `where(x > 1, 1, 0)`. Fixed in `scipy-events` (unreleased).
+- Faster simulations when all events and piecewise conditions depend only on time and on parameters that events do not change, such as `t > t_on`. Solvers integrate from one event to the next, instead of looking for crossings at each step, and `LSODA` with `save_at` does it with `odeint`. Solving 10 events took 1.2 ms instead of 17 ms with `LSODA`, and 10 ms instead of 19 ms with `RK45`. Narrow windows such as `(t > 50) & (t < 50.01)` are no longer missed there. `LSODA(implementation="odeint")` accepts these events.
+- `LSODA` with `save_at` uses the faster `odeint` from any initial time, not only from 0.
+- fix: `LSODA` raises `RuntimeError` when `odeint` stops before the end. It only warned, and returned wrong values. `odeint` can now take 100000 steps between two points of `save_at`, instead of 500.
 
 ## 1.3.1
 

@@ -35,6 +35,14 @@ Shared thresholds
 ``~(a > b)``, so a comparison and its negation share a mode. Events whose g is the
 same up to sign are compiled to one function (see :func:`merge_crossings`), which
 scipy_events evaluates and solves once for all of them.
+
+Fixed times
+-----------
+When every event depends only on time and on parameters that stay constant, the
+times where it can cross are known before integrating: each g is made of
+expressions linear in time, joined by minimum and maximum, and it can only change
+sign where one of them is zero (see :func:`time_crossings`). LSODA then integrates
+from one event to the next with odeint, without looking for crossings.
 """
 
 from __future__ import annotations
@@ -267,6 +275,89 @@ def merge_crossings(events: Iterable[LoweredEvent]) -> list[LoweredEvent]:
             )
         )
     return out
+
+
+def _linear_in_time(value: Any, is_time) -> tuple[Any, Any] | None:
+    """Slope and intercept of an expression that is linear in time, or None."""
+
+    def is_number(x: Any, n: float) -> bool:
+        return isinstance(x, Number) and x == n
+
+    def add(a, b):
+        if is_number(a, 0):
+            return b
+        return a if is_number(b, 0) else a + b
+
+    def mul(a, b):
+        if is_number(a, 0) or is_number(b, 0):
+            return 0
+        if is_number(a, 1):
+            return b
+        return a if is_number(b, 1) else a * b
+
+    def linear(x: Any) -> tuple[Any, Any] | None:
+        if not isinstance(x, real.Real) or not any(map(is_time, yield_named(x))):
+            return 0, x
+        if is_time(x):
+            return 1, 0
+        match _call_parts(x):
+            case ("real", "pos", (a,)):
+                return linear(a)
+            case ("real", "neg", (a,)):
+                args = [linear(a)]
+            case ("real", "add" | "sub" | "mul" | "truediv", (a, b)):
+                args = [linear(a), linear(b)]
+            case _:
+                return None
+        if None in args:
+            return None
+        match _call_parts(x)[1], args:
+            case "neg", [(a1, a0)]:
+                return mul(-1, a1), mul(-1, a0)
+            case "add", [(a1, a0), (b1, b0)]:
+                return add(a1, b1), add(a0, b0)
+            case "sub", [(a1, a0), (b1, b0)]:
+                return add(a1, mul(-1, b1)), add(a0, mul(-1, b0))
+            case "mul", [(a1, a0), (b1, b0)] if is_number(a1, 0) or is_number(b1, 0):
+                return add(mul(a1, b0), mul(a0, b1)), mul(a0, b0)
+            case "truediv", [(a1, a0), (b1, b0)] if is_number(b1, 0):
+                return a1 if is_number(a1, 0) else a1 / b0, a0 / b0
+        return None
+
+    return linear(value)
+
+
+def time_crossings(
+    g: Any, changed: Iterable[Parameter]
+) -> list[tuple[Any, Any]] | None:
+    """Slopes and intercepts of the parts of g, if its crossings have fixed times.
+
+    g can only change sign at the zeros of these parts. Returns None if g depends
+    on the state or on parameters that events change, or if it is not made of
+    expressions linear in time joined by minimum and maximum.
+    """
+    changed = set(changed)
+    if isinstance(g, real.Real) and any(
+        isinstance(x, Variable | Derivative) or x in changed for x in yield_named(g)
+    ):
+        return None
+
+    parts = []
+    stack = [g]
+    while stack:
+        x = stack.pop()
+        match _call_parts(x):
+            case ("real", "min" | "max", args):
+                stack.extend(args)
+                continue
+            case ("real", "neg", (a,)):
+                stack.append(a)
+                continue
+        part = _linear_in_time(x, lambda n: isinstance(n, Independent))
+        if part is None:
+            return None
+        parts.append(part)
+    return parts
 
 
 def _is_comparison(value: Any) -> bool:

@@ -64,6 +64,8 @@ class Problem:
     "Events of the system, compiled to functions of (t, y, p)."
     mode_init: Callable[[float, Array1d, Array1d], Array1d] | None = None
     "Recomputes the modes of locked conditions, at t0 and after every change."
+    event_roots: Callable[[Array1d], Sequence[Array1d]] | None = None
+    "Times where each event can cross, or None if some depend on the solution."
 
 
 def rescale(q: Number | pint.Quantity[Any]) -> Number:
@@ -369,6 +371,7 @@ class Simulator:
             scale=scale,
             events=self.compiled.events,
             mode_init=mode_init,
+            event_roots=self.compiled.event_roots,
         )
 
     def solve(

@@ -145,6 +145,8 @@ class Room(System):
     (`Event((x > 1) & (t > 2), ...)`) and fires when the combination becomes true. Other
     boolean operators (`^`, `==`) raise `TypeError`. A combination that is true only for a
     short time can fall inside one solver step and be missed: pass `max_step` to the solver.
+    Windows that depend only on time are not missed if all events have fixed times (see
+    below).
   - A **real-valued trigger** `g` fires when `g` crosses 0. `direction` is scipy's: `1`
     rising, `-1` falling, `0` (default) both.
   - Triggers fire on **crossings**, never on a condition that is already true at the start.
@@ -168,7 +170,13 @@ class Room(System):
   parameters events change. A parameter that depends on one that events change (for
   example `p2 = 2 * p1`) follows it, and setting it with `with_values` raises `ValueError`.
 - Events need the `solve_ivp` solvers (`LSODA`, `RK45`, `Radau`, …).
-  `implementation="numbalsoda"` and `LSODA(implementation="odeint")` raise `TypeError`.
+  `implementation="numbalsoda"` raises `TypeError`, and so does
+  `LSODA(implementation="odeint")` unless every event has a fixed time.
+- **Fixed times are much faster.** If every event and piecewise condition compares time with
+  parameters that events do not change (`t > t_on`, `(t > a) & (t < b)`), solvers integrate
+  from one event to the next without looking for crossings. The default `LSODA` with
+  `save_at` is the fastest, since it uses `odeint`. A single condition on the state turns
+  this off for the whole model.
 - Repeated firing at the same time (sliding mode, Zeno behaviour) raises `RuntimeError`
   naming the events.
 - `RebopSimulator` (stochastic) does not support events and raises `TypeError`.
@@ -218,8 +226,11 @@ result = sim.solve()
   default `atol=1e-6`. The run then "succeeds" with nonsense (for example product exceeding
   substrate). Set `atol` a few orders below the smallest base-unit magnitude
   (`atol=1e-27` for ~1e-18 mol). Check conservation to confirm.
-- `LSODA` with `t_span` starting at 0, a `save_at` and no events uses scipy's `odeint`
-  internally. Otherwise it uses `solve_ivp`. **`odeint` can fail silently:** with few,
+- `LSODA` with a `save_at` and no events (or only events at fixed times) uses scipy's
+  `odeint` internally. Otherwise it uses `solve_ivp`. If `odeint` fails, it raises
+  `RuntimeError`: add more points to `save_at` or change the solver, unless the solution
+  diverges.
+- **Up to 1.3.1, `odeint` can fail silently** (it is used from t = 0 without events): with few,
   widely spaced `save_at` points it hits its 500-step limit per output interval, warns
   `Excess work done` and returns wrong values without raising. Never hide warnings
   (`-W ignore`, `warnings.filterwarnings`) while checking results. If you see that
