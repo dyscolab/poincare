@@ -71,13 +71,27 @@ def _event_names(problem: Problem, events: Sequence[Events]) -> list[str]:
 
 
 def _system_events(problem: Problem) -> list[Events]:
-    """scipy_events events for the events compiled with the system."""
+    """scipy_events events for the events compiled with the system.
 
-    def condition(g):
+    scipy_events solves the changes with the same condition object together.
+    """
+
+    def make_condition(g):
         def condition(t, y, p, dy):
             return g(t, y, p)
 
         return condition
+
+    conditions = {id(e.g): make_condition(e.g) for e in problem.events}
+
+    def stops_with_others(e) -> bool:
+        """Whether another event stops the solver at every crossing of this one."""
+        return any(
+            e.g is other.g
+            and (other.internal or other.change is not None)
+            and other.direction in (0, e.direction)
+            for other in problem.events
+        )
 
     def change(func):
         def change(t, y, args):
@@ -91,10 +105,17 @@ def _system_events(problem: Problem) -> list[Events]:
 
     out: list[Events] = []
     for e in problem.events:
-        if e.change is None and not e.internal:
+        condition = conditions[id(e.g)]
+        # An event without changes is only recorded, without stopping the solver,
+        # unless it can be merged with one that stops it anyway.
+        if (
+            e.change is None
+            and not e.internal
+            and (e.terminal or not stops_with_others(e))
+        ):
             out.append(
                 Event(
-                    condition=condition(e.g),
+                    condition=condition,
                     terminal=e.terminal,
                     direction=e.direction,
                 )
@@ -102,10 +123,11 @@ def _system_events(problem: Problem) -> list[Events]:
         else:
             out.append(
                 ChangeWhen(
-                    condition=condition(e.g),
+                    condition=condition,
                     change=change(e.change),
                     direction=e.direction,
                     terminal=e.terminal,
+                    zero_side=e.zero_side,
                 )
             )
     return out

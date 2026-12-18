@@ -33,6 +33,7 @@ from ._events import (
     lock_conditions,
     lower_events,
     make_is_dynamic,
+    merge_crossings,
 )
 from ._node import Node
 from ._utils import eval_content
@@ -87,7 +88,9 @@ class CompiledEvent:
     """An event compiled to functions of (t, y, p).
 
     ``g(t, y, p)`` crosses zero at the event, and ``change(t, y, p)`` returns the
-    new ``(y, p)``, or is None when the event changes nothing.
+    new ``(y, p)``, or is None when the event changes nothing. Events that cross at
+    the same times share the same ``g`` object, which can have the opposite sign to
+    the trigger: ``direction`` and ``zero_side`` refer to this ``g``.
     """
 
     name: str
@@ -97,6 +100,7 @@ class CompiledEvent:
     terminal: bool
     internal: bool
     changes_state: bool
+    zero_side: float = 0.0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -562,12 +566,17 @@ def build_first_order_vectorized_body(
 
     g_out = real.Real("g")
     events = []
-    for event in symbolic.events:
-        g_block = Block(
-            inputs=(t, y, p),
-            lines=(Assign(g_out, vectorize(event.g)),),
-            outputs=(g_out,),
-        )
+    g_blocks: dict[int, Block] = {}
+    for event in merge_crossings(
+        replace(event, g=vectorize(event.g)) for event in symbolic.events
+    ):
+        g_block = g_blocks.get(id(event.g))
+        if g_block is None:
+            g_block = g_blocks[id(event.g)] = Block(
+                inputs=(t, y, p),
+                lines=(Assign(g_out, event.g),),
+                outputs=(g_out,),
+            )
         change_block = None
         if len(event.assignments) > 0:
             change_block = Block(
@@ -608,7 +617,14 @@ def compile_diffeq(
 ) -> Compiled[Variable | Derivative, RHS]:
     libsl = get_libsl(backend)
     func = translate(vectorized.func, libsl=libsl)
-    events = [_compile_event(event, libsl) for event in vectorized.events]
+    g_funcs = {
+        id(g): _compile_g(g, libsl)
+        for g in {id(event.g): event.g for event in vectorized.events}.values()
+    }
+    events = [
+        _compile_event(event, g_funcs[id(event.g)], libsl)
+        for event in vectorized.events
+    ]
     mode_init = None
     if vectorized.mode_init is not None:
         mode_init = _compile_mode_init(translate(vectorized.mode_init, libsl=libsl))
@@ -621,17 +637,16 @@ def compile_diffeq(
     )
 
 
-def _compile_event(event: LoweredEvent, libsl: ModuleType) -> CompiledEvent:
-    g_func = translate(event.g, libsl=libsl)
-
-    tiny = np.copysign(np.finfo(float).tiny, event.zero_side)
+def _compile_g(block: Block, libsl: ModuleType):
+    func = translate(block, libsl=libsl)
 
     def g(t, y, p):
-        value = float(g_func(t, y, p))
-        if value == 0 and event.zero_side != 0:
-            return tiny
-        return value
+        return float(func(t, y, p))
 
+    return g
+
+
+def _compile_event(event: LoweredEvent, g, libsl: ModuleType) -> CompiledEvent:
     change = None
     if event.assignments is not None:
         change_func = translate(event.assignments, libsl=libsl)
@@ -648,6 +663,7 @@ def _compile_event(event: LoweredEvent, libsl: ModuleType) -> CompiledEvent:
         terminal=event.terminal,
         internal=event.internal,
         changes_state=event.changes_state,
+        zero_side=event.zero_side,
     )
 
 

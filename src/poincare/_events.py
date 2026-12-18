@@ -28,24 +28,32 @@ g = a - b updates the modes when the comparison changes, so the right-hand side
 is smooth between events. Modes are also recomputed at the initial time and
 after every change, since a reset can move the state across a threshold
 without a crossing.
+
+Shared thresholds
+-----------------
+``a < b``, ``a >= b`` and ``a <= b`` are written with ``b > a``, ``~(b > a)`` and
+``~(a > b)``, so a comparison and its negation share a mode. Events whose g is the
+same up to sign are compiled to one function (see :func:`merge_crossings`), which
+scipy_events evaluates and solves once for all of them.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from symbolite import real
 from symbolite.abstract import Boolean
 from symbolite.core.call import Call
 from symbolite.core.symbolite_object import get_symbolite_info
-from symbolite.ops import traversal, yield_named
+from symbolite.ops import as_code, traversal, yield_named
 
 from .types import (
     Derivative,
     Event,
     Independent,
+    Number,
     Parameter,
     System,
     Variable,
@@ -206,19 +214,66 @@ def piecewise_info(value: Any):
     return info
 
 
-# The sign of g = a - b on the side where the comparison has its value at a == b:
-# a > b is false at a == b, like a < b, so a > b reports a negative g there.
-_ZERO_SIDE = {"gt": -1.0, "lt": 1.0, "ge": 1.0, "le": -1.0}
+def _call_parts(value: Any) -> tuple[str, str, tuple[Any, ...]] | None:
+    """Namespace, name and arguments of a symbolic call, or None."""
+    if not isinstance(value, real.Real | Boolean):
+        return None
+    inner = get_symbolite_info(value).value
+    if not isinstance(inner, Call):
+        return None
+    info = get_symbolite_info(inner)
+    func = get_symbolite_info(info.func)
+    return func.namespace, func.name, info.args
+
+
+def _crossing_key(g: Any) -> tuple[tuple[str, str], float]:
+    """A key that is the same for g and -g, and the sign that tells them apart."""
+
+    def code(x: Any) -> str:
+        # as_code is iterative, while hashing deep expressions is recursive.
+        return repr(float(x)) if isinstance(x, Number) else as_code(x)
+
+    sign = 1.0
+    while (parts := _call_parts(g)) is not None and parts[:2] == ("real", "neg"):
+        (g,) = parts[2]
+        sign = -sign
+    match parts:
+        case ("real", "sub", (a, b)):
+            key = code(a), code(b)
+        case _:
+            key = code(g), code(0)
+    if key[0] > key[1]:
+        return (key[1], key[0]), -sign
+    return key, sign
+
+
+def merge_crossings(events: Iterable[LoweredEvent]) -> list[LoweredEvent]:
+    """Give events with the same g, up to sign, the same g object.
+
+    The direction and zero_side of the events whose g changes sign are flipped.
+    """
+    first: dict[tuple[str, str], tuple[Any, float]] = {}
+    out = []
+    for event in events:
+        key, sign = _crossing_key(event.g)
+        g, first_sign = first.setdefault(key, (event.g, sign))
+        flip = sign * first_sign
+        out.append(
+            replace(
+                event,
+                g=g,
+                direction=flip * event.direction,
+                zero_side=flip * event.zero_side,
+            )
+        )
+    return out
 
 
 def _is_comparison(value: Any) -> bool:
     if not isinstance(value, Boolean):
         return False
-    inner = get_symbolite_info(value).value
-    if not isinstance(inner, Call):
-        return False
-    func = get_symbolite_info(get_symbolite_info(inner).func)
-    return func.namespace == "real" and func.name in _COMPARISONS
+    parts = _call_parts(value)
+    return parts is not None and parts[0] == "real" and parts[1] in _COMPARISONS
 
 
 def _depends_on_time_or_state(value: Any) -> bool:
@@ -239,15 +294,28 @@ def lock_conditions(expressions: Iterable[Any]) -> tuple[list[Any], Locking]:
     locking = Locking()
     modes: dict[Boolean, Parameter] = {}
 
-    def mode_for(comparison: Boolean) -> real.Real:
+    def mode_for(comparison: Boolean) -> Boolean:
+        _, name, (a, b) = _call_parts(comparison)
+        match name:
+            case "gt" | "eq":
+                return locked(comparison, name, a, b) > 0.5
+            case "le":
+                return locked(real.gt(a, b), "gt", a, b) <= 0.5
+            case "lt":
+                return locked(real.gt(b, a), "gt", b, a) > 0.5
+            case "ge":
+                return locked(real.gt(b, a), "gt", b, a) <= 0.5
+            case "ne":
+                return locked(real.eq(a, b), "eq", a, b) <= 0.5
+        raise ValueError(f"unknown comparison {name}")
+
+    def locked(comparison: Boolean, name: str, a: Any, b: Any) -> Parameter:
         try:
             mode = modes[comparison]
         except KeyError:
             i = len(modes)
             mode = modes[comparison] = hidden_parameter(None, f"_mode_{i}", 0)
             locking.modes.append((mode, comparison))
-            call = get_symbolite_info(get_symbolite_info(comparison).value)
-            a, b = call.args
             locking.events.append(
                 LoweredEvent(
                     name=f"_mode_{i}",
@@ -256,10 +324,11 @@ def lock_conditions(expressions: Iterable[Any]) -> tuple[list[Any], Locking]:
                     terminal=False,
                     assignments={},
                     internal=True,
-                    zero_side=_ZERO_SIDE.get(get_symbolite_info(call.func).name, 0.0),
+                    # a > b is false at a == b, like on the side where g < 0.
+                    zero_side=-1.0 if name == "gt" else 0.0,
                 )
             )
-        return mode > 0.5
+        return mode
 
     def lock_leaf(node: Any) -> Any:
         if _is_comparison(node) and _depends_on_time_or_state(node):

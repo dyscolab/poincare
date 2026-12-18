@@ -471,3 +471,79 @@ def test_save_at_the_time_of_an_event(solver):
     # The rows of the events are only added to these.
     with_rows = sim.solve(save_at=save_at)
     np.testing.assert_array_equal(with_rows.p.sel(time=save_at), ds.p)
+
+
+class SameThreshold(System):
+    """x = sin(t) crosses 0.5 up at pi / 6 and down at 5 pi / 6."""
+
+    t = Independent(default=0)
+    x: Variable = initial(default=0)
+    n: Variable = initial(default=0)
+    a: Variable = initial(default=0)
+    x0: Parameter = assign(default=0.5)
+    eq_x = x.derive() << real.cos(t)
+    eq_n = n.derive() << 0
+    eq_a = a.derive() << (
+        real.where(x > x0, 1, 0)
+        + real.where(x <= x0, 10, 0)
+        + real.where(~(x > x0), 100, 0)
+        + real.where(x0 > x, 1000, 0)
+    )
+    up = Event(x > x0, {n: n + 1})
+    down = Event(x < x0, {n: n + 10})
+    down_swapped = Event(x0 > x, {a: a})
+    both = Event(x - x0)
+    only_recorded = Event(x > x0)
+
+
+@mark.parametrize("backend", Backend.__args__)
+def test_events_with_the_same_threshold(backend):
+    sim = Simulator(SameThreshold, backend=backend).with_solver(SOLVER)
+    # x > x0 and x <= x0 share a mode, and x0 > x has its own, with the same g.
+    assert len([p for p in sim.compiled.parameters if "_mode" in str(p)]) == 2
+    assert len({id(e.g) for e in sim.compiled.events}) == 1
+
+    ds = sim.solve(save_at=[0, 2, 5])
+    up, down = np.pi / 6, 5 * np.pi / 6
+    times = ds.attrs["events"]
+    np.testing.assert_allclose(times["up"], [up], rtol=1e-6)
+    np.testing.assert_allclose(times["only_recorded"], [up], rtol=1e-6)
+    np.testing.assert_allclose(times["down"], [down], rtol=1e-6)
+    np.testing.assert_allclose(times["down_swapped"], [down], rtol=1e-6)
+    np.testing.assert_allclose(times["both"], [up, down], rtol=1e-6)
+    np.testing.assert_allclose(ds.n.sel(time=[0, 2, 5]), [0, 1, 11])
+    above = np.array([0, 2 - up, down - up])
+    below = np.array([0, 2, 5]) - above
+    np.testing.assert_allclose(
+        ds.a.sel(time=[0, 2, 5]), above + 1110 * below, rtol=1e-5
+    )
+
+
+def test_events_with_different_thresholds_are_not_merged():
+    class Two(System):
+        x: Variable = initial(default=0)
+        y: Variable = initial(default=0)
+        eq_x = x.derive() << 1
+        eq_y = y.derive() << real.where(x > 1, 1, 0)
+        a = Event(x > 2)
+        b = Event(y > 1)
+        c = Event(x + 1)  # -1, not 1
+
+    assert len({id(e.g) for e in Simulator(Two).compiled.events}) == 4
+
+
+@mark.parametrize("rate", [1, -1])
+def test_modes_at_the_same_threshold(rate):
+    # x rests exactly at the threshold until t = 1, where both comparisons are
+    # false. Leaving it to each side makes a different one true.
+    class Leaves(System):
+        t = Independent(default=0)
+        x: Variable = initial(default=1)
+        y: Variable = initial(default=0)
+        eq_x = x.derive() << real.where(t > 1, rate, 0)
+        eq_y = y.derive() << real.piecewise((1, x > 1), (10, x < 1), 100)
+
+    sim = Simulator(Leaves).with_solver(SOLVER)
+    ds = sim.solve(save_at=[0, 1, 3])
+    y = 100 + 2 * (1 if rate > 0 else 10)
+    np.testing.assert_allclose(ds.y.sel(time=3), y, rtol=1e-5)
