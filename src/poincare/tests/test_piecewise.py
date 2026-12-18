@@ -263,3 +263,37 @@ def test_select_quantity_checks_every_value():
     # The units do not depend on which value is selected.
     assert select_quantity(1 * u.m, False, 0).units == u.m
     assert select_quantity(0, True, 1 * u.m).units == u.m
+
+
+class ResetToThreshold(System):
+    """x returns to the threshold when it crosses it, and then goes on rising."""
+
+    x: Variable = initial(default=0)
+    time_above: Variable = initial(default=0)
+    x_reset: Parameter = assign(default=1)
+    eq_x = x.derive() << 1
+    eq_time = time_above.derive() << real.where(x > 1, 1, 0)
+    reset = Event(x > 1, {x: x_reset})
+
+
+@mark.parametrize("solver", solvers.__all__)
+@mark.parametrize("x_reset", [1, 1 - 1e-10, 1 + 1e-10])
+def test_mode_after_a_reset_to_its_threshold(solver, x_reset):
+    ds = (
+        Simulator(ResetToThreshold)
+        .with_solver(getattr(solvers, solver)(atol=1e-8, rtol=1e-8))
+        .with_values({ResetToThreshold.x_reset: x_reset})
+        .solve(save_at=[0, 3], event_times=False)
+    )
+    np.testing.assert_allclose(ds.time_above, [0, 2], atol=1e-6)
+    assert ds.attrs["events"]["reset"].size == 1
+
+
+def test_sliding_mode_with_a_reset_raises():
+    class Sliding(System):
+        x: Variable = initial(default=0)
+        eq = x.derive() << real.where(x > 1, -1, 1)
+        reset = Event(x > 1, {x: 1})
+
+    with pytest.raises(RuntimeError, match="sliding mode"):
+        Simulator(Sliding).with_solver(SOLVER).solve(save_at=[0, 5])
