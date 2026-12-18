@@ -118,7 +118,8 @@ class Compiled[V, F]:
     modes: Sequence[Any] = ()
     "(mode, comparison) pairs."
     mode_init: Any = None
-    "Block, then function of (t, y, p), that recomputes the modes."
+    """Block, then function of (t, y, p), that recomputes the modes, and before them
+    the parameters that depend on those changed by added events."""
     event_roots: Any = None
     """Block, then function of p, that returns for each event the times where its g
     can change sign. None unless every event depends only on time and on parameters
@@ -128,7 +129,8 @@ class Compiled[V, F]:
     aliases: Mapping[Parameter, Parameter] = field(default_factory=dict)
     "with_values on a key changes the value instead."
     algebraic: frozenset[Parameter] = frozenset()
-    "Parameters substituted into the equations."
+    """Parameters substituted into the equations, or recomputed after the changes of
+    added events. Their values cannot be set."""
     changed: frozenset[Parameter] = frozenset()
     "Parameters that events change."
 
@@ -537,6 +539,42 @@ def lock_piecewise_conditions(
     )
 
 
+def build_g_block(g: ExprRHS, mapping: Mapping) -> Block:
+    g_out = real.Real("g")
+    return Block(
+        inputs=(mapping["t"], mapping["y"], mapping["p"]),
+        lines=(Assign(g_out, g),),
+        outputs=(g_out,),
+    )
+
+
+def build_change_block(
+    assignments: Mapping[Any, ExprRHS],
+    vectorize: Callable[[Any], Any],
+    mapping: Mapping,
+    variables: list[Variable | Derivative],
+    parameters: list[real.Real],
+) -> Block | None:
+    """Block that writes the changes of an event, or None if it has none."""
+    if len(assignments) == 0:
+        return None
+    y_new, p_new = vector.Vector("y_new"), vector.Vector("p_new")
+
+    def target_of(node):
+        if isinstance(node, Parameter):
+            return p_new[parameters.index(node)]
+        return y_new[variables.index(node)]
+
+    return Block(
+        inputs=(mapping["t"], mapping["y"], mapping["p"], y_new, p_new),
+        lines=tuple(
+            Assign(target_of(target), vectorize(value))
+            for target, value in assignments.items()
+        ),
+        outputs=(y_new, p_new),
+    )
+
+
 def build_first_order_vectorized_body(
     symbolic: Compiled[Variable | Derivative, dict[Variable | Derivative, ExprRHS]],
 ) -> Compiled[Variable | Derivative, Block]:
@@ -560,16 +598,10 @@ def build_first_order_vectorized_body(
         return substitute(strip_quantities(expr), mapping)
 
     t, y, p = mapping["t"], mapping["y"], mapping["p"]
-    y_new, p_new = vector.Vector("y_new"), vector.Vector("p_new")
+    p_new = vector.Vector("p_new")
     variables = list(symbolic.variables)
     parameters = list(symbolic.parameters)
 
-    def target_of(node):
-        if isinstance(node, Parameter):
-            return p_new[parameters.index(node)]
-        return y_new[variables.index(node)]
-
-    g_out = real.Real("g")
     events = []
     g_blocks: dict[int, Block] = {}
     for event in merge_crossings(
@@ -577,21 +609,10 @@ def build_first_order_vectorized_body(
     ):
         g_block = g_blocks.get(id(event.g))
         if g_block is None:
-            g_block = g_blocks[id(event.g)] = Block(
-                inputs=(t, y, p),
-                lines=(Assign(g_out, event.g),),
-                outputs=(g_out,),
-            )
-        change_block = None
-        if len(event.assignments) > 0:
-            change_block = Block(
-                inputs=(t, y, p, y_new, p_new),
-                lines=tuple(
-                    Assign(target_of(target), vectorize(value))
-                    for target, value in event.assignments.items()
-                ),
-                outputs=(y_new, p_new),
-            )
+            g_block = g_blocks[id(event.g)] = build_g_block(event.g, mapping)
+        change_block = build_change_block(
+            event.assignments, vectorize, mapping, variables, parameters
+        )
         events.append(replace(event, g=g_block, assignments=change_block))
 
     mode_init = None
@@ -729,10 +750,16 @@ class SystemCompiler:
         backend: Backend,
         *,
         lock_conditions: bool = True,
+        added_events: Mapping[str, Event] | None = None,
     ):
+        """Compile the system, with ``added_events`` besides those it declares."""
         self.system = system
+        self.backend: Backend = backend
+        self.lock_conditions: bool = lock_conditions
+        self.added_events = dict(added_events or {})
         equations, events = scan_system(self.system)
-        self.lowering = lower_events(self.system, events)
+        self.events = [*events, *self.added_events.values()]
+        self.lowering = lower_events(self.system, self.events)
         self.equation_maps = build_equation_maps(
             system=self.system, lowering=self.lowering, equations=equations
         )

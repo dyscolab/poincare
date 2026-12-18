@@ -37,6 +37,7 @@
 - Faster simulations when all events and piecewise conditions depend only on time and on parameters that events do not change, such as `t > t_on`. Solvers integrate from one event to the next, instead of looking for crossings at each step, and `LSODA` with `save_at` does it with `odeint`. Solving 10 events took 1.2 ms instead of 17 ms with `LSODA`, and 10 ms instead of 19 ms with `RK45`. Narrow windows such as `(t > 50) & (t < 50.01)` are no longer missed there. `LSODA(implementation="odeint")` accepts these events.
 - `LSODA` with `save_at` uses the faster `odeint` from any initial time, not only from 0.
 - fix: `LSODA` raises `RuntimeError` when `odeint` stops before the end. It only warned, and returned wrong values. `odeint` can now take 100000 steps between two points of `save_at`, instead of 500.
+- Added `Simulator.with_events(events, append=True, recompile=False)`, which returns a simulator with more events than those of the system: `sim.with_events({"dose": Event(Model.t > 1, {Model.x: 2})})`. It gives the same results as declaring them in the `System`, and reuses the compiled equations. Events that need other equations, such as a parameter that follows an expression of the state, raise `ValueError` unless `recompile=True`.
 
 ## 1.3.1
 

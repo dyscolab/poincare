@@ -169,6 +169,16 @@ class Room(System):
 - Events are compiled with the system: `with_values` still works on thresholds and on the
   parameters events change. A parameter that depends on one that events change (for
   example `p2 = 2 * p1`) follows it, and setting it with `with_values` raises `ValueError`.
+- `sim.with_events({"dose": Event(Model.t > 1, {Model.x: Model.x + 1})})` returns a new
+  simulator with more events, for experiments on a model you don't want to edit. A list
+  names them `event_0`, `event_1`, .... Calls accumulate, and a repeated name replaces
+  the event; `append=False` drops those added before. Events declared in the `System`
+  always stay. The compiled equations are reused. Events that need other equations raise
+  `ValueError` unless you pass `recompile=True`: a parameter that follows an expression
+  that is not constant (`frozen=True` avoids it), a change of a parameter that depends on
+  time or variables, or a variable that no equation uses. To vary only the time or size of
+  an event, make them parameters and use `with_values`, which compiles nothing.
+  `model_report` doesn't list added events.
 - Events need the `solve_ivp` solvers (`LSODA`, `RK45`, `Radau`, …).
   `implementation="numbalsoda"` raises `TypeError`, and so does
   `LSODA(implementation="odeint")` unless every event has a fixed time.

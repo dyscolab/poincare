@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import numbers
 from collections import ChainMap
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
@@ -16,15 +17,17 @@ from scipy_events import Events
 from symbolite import Real
 from symbolite.core.function import UserFunction
 from symbolite.core.value import Value
-from symbolite.ops import count_named, traversal
+from symbolite.ops import count_named, traversal, yield_named
 
 from . import solvers
+from ._added_events import RecompileNeeded, add_events
 from ._events import piecewise_info
 from ._node import Node
 from ._utils import eval_content
 from .compile import (
     RHS,
     Backend,
+    Compiled,
     CompiledEvent,
     SystemCompiler,
     Transform,
@@ -35,6 +38,8 @@ from .types import (
     Array1d,
     Constant,
     Derivative,
+    Event,
+    Independent,
     Initial,
     Number,
     Parameter,
@@ -141,11 +146,15 @@ class Simulator:
         conditions are evaluated in every step.
         """
         self.model = system
-        compiler = SystemCompiler(
+        self._base_compiler = SystemCompiler(
             self.model, backend=backend, lock_conditions=lock_conditions
         )
-        self.compiled = compiler.compiled
+        # Compiler of the current equations: another one if with_events recompiles.
+        self._compiler = self._base_compiler
+        self.compiled = self._compiler.compiled
+        self._transform_args = (None, False)
         self.transform = self._compile_transform(None)
+        self._added_events: dict[str, Event] = {}
         self.values = {}
         self.solver = solvers.LSODA()
         self.t_span = None
@@ -171,7 +180,8 @@ class Simulator:
         return [
             holders.get(k, k)
             for k in self.compiled.parameters
-            if k not in self.compiled.hidden or k in holders
+            if k in holders
+            or not (k in self.compiled.hidden or k in self.compiled.algebraic)
         ]
 
     def parameter_index(self, parameter: Parameter) -> int:
@@ -185,6 +195,130 @@ class Simulator:
         sim = copy.copy(self)
         sim.values = values if not append else self.values | values
         return sim
+
+    def with_events(
+        self,
+        events: Mapping[str, Event] | Sequence[Event],
+        /,
+        *,
+        append: bool = True,
+        recompile: bool = False,
+    ) -> Simulator:
+        """Return a new simulator with these events, besides those of the system.
+
+        ``events`` maps names to events, which refer to the components of the system:
+        ``sim.with_events({"dose": Event(Model.t > 1, {Model.x: Model.x + 1})})``.
+        Events in a sequence are named ``event_0``, ``event_1``, and so on. An event
+        replaces the one added before with the same name. With ``append=False``, the
+        new events replace all those added before. Those declared in the system
+        always stay.
+
+        The results are the same as with the events declared in the system, and the
+        compiled equations are reused. Some events need other equations, and raise
+        ValueError unless ``recompile=True``, which compiles them again if needed:
+
+        - a parameter that follows an expression that is not constant
+          (with ``frozen=True`` it keeps a number, and needs no compilation),
+        - a change of a parameter that depends on time or variables,
+        - an event that uses a variable that no equation uses.
+
+        Model reports don't include the added events.
+        """
+        if isinstance(events, Event) or not isinstance(events, Mapping | Sequence):
+            raise TypeError("events must be a mapping from names to Events or a list")
+
+        added = dict(self._added_events) if append else {}
+        declared = {str(e) for e in self._base_compiler.events}
+        if not isinstance(events, Mapping):
+            names = (
+                name
+                for i in itertools.count()
+                if (name := f"event_{i}") not in added and name not in declared
+            )
+            events = dict(zip(names, list(events)))
+        for name, event in events.items():
+            if name in declared:
+                raise ValueError(f"{name} is already an event of the system")
+            added[name] = self._own_event(name, event)
+
+        sim = copy.copy(self)
+        sim._added_events = added
+        sim._compiler, sim.compiled = self._compile_events(added, recompile)
+        sim.transform = sim._compile_transform(*self._transform_args)
+        return sim
+
+    def _compile_events(
+        self, added: Mapping[str, Event], recompile: bool
+    ) -> tuple[SystemCompiler, Compiled]:
+        """The compiled system with the added events, and the compiler of its equations.
+
+        The equations can already include some of the added events.
+        """
+
+        def add_to(compiler: SystemCompiler):
+            rest = [e for k, e in added.items() if k not in compiler.added_events]
+            return compiler, add_events(compiler, rest)
+
+        def compile_with(events: Mapping[str, Event]) -> SystemCompiler:
+            base: SystemCompiler = self._base_compiler
+            return SystemCompiler(
+                base.system,
+                base.backend,
+                lock_conditions=base.lock_conditions,
+                added_events=events,
+            )
+
+        compiler: SystemCompiler = self._compiler
+        if any(added.get(k) is not e for k, e in compiler.added_events.items()):
+            # Some event in the equations was removed or replaced.
+            compiler = self._base_compiler
+        try:
+            return add_to(compiler)
+        except RecompileNeeded as error:
+            if not recompile:
+                raise
+            reasons = error.reasons
+
+        # Leave the events that don't affect the equations out of them, so they can be
+        # replaced without compiling again. Those left out change no parameters, and
+        # only use variables in the state, so they can always be added.
+        in_equations = {
+            k: e
+            for k, e in added.items()
+            if k in reasons
+            or k in compiler.added_events
+            or any(isinstance(x, Parameter) for x in e.changes)
+        }
+        return add_to(compile_with(in_equations))
+
+    def _own_event(self, name: str, event: Event) -> Event:
+        """A copy of the event with this name, after checking its components."""
+        if not isinstance(event, Event):
+            raise TypeError(
+                f"{name} must be a poincare.Event, got {type(event).__name__}. "
+                "Events of scipy_events go in Simulator.solve(events=...)."
+            )
+        compiled = self._base_compiler.compiled
+        time = compiled.independent[0]
+
+        def in_system(x: Node) -> bool:
+            if isinstance(x, Derivative):
+                return x.variable in compiled.mapper
+            if isinstance(x, Independent) and time.name == "":
+                # The system has no Independent, so the event can bring its own.
+                units = getattr(x.default, "dimensionality", None)
+                return x.name == "" and units == self.model._independent_units
+            return x == time or x in compiled.mapper
+
+        for value in (event.trigger, *event.changes, *event.changes.values()):
+            for x in yield_named(value):
+                if isinstance(x, Node) and not in_system(x):
+                    raise ValueError(f"{x}, used by {name}, is not in the system")
+
+        own = copy.copy(event)
+        own.name = name
+        own.parent = None
+        return own
 
     def with_solver(self, solver: solvers.Solver, /) -> Simulator:
         sim = copy.copy(self)
@@ -221,6 +355,7 @@ class Simulator:
         append: bool = False,
     ) -> Simulator:
         sim = copy.copy(self)
+        sim._transform_args = (transform, append)
         sim.transform = sim._compile_transform(transform, append)
         return sim
 
