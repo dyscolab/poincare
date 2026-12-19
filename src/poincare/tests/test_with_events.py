@@ -17,7 +17,6 @@ from .. import (
     Variable,
     assign,
     initial,
-    simulator,
     solvers,
 )
 from ..simulator import Backend

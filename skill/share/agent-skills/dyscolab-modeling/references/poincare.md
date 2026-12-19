@@ -163,8 +163,8 @@ class Room(System):
   then the values after it at the restart time (slightly later). Terminal events add a row
   at the stop time. `solve(..., event_times=False)` (or `with_times(event_times=False)`)
   leaves these rows out (only the solver or `save_at` times); `fit_result` does this.
-- `ds.attrs["events"]` maps each event's name to the times it fired (`ds.attrs["events"]
-  ["bounce"]`), in the units of `save_at` (a numpy array without units). Locked
+- `ds.attrs["events"]` maps each event's name to the times it fired
+  (`ds.attrs["events"]["bounce"]`), in the units of `save_at` (a numpy array without units). Locked
   conditions are not listed, and the key is missing when the system has no events.
 - Events are compiled with the system: `with_values` still works on thresholds and on the
   parameters events change. A parameter that depends on one that events change (for
