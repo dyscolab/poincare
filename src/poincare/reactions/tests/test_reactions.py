@@ -52,7 +52,8 @@ def test_reaction_simulation(f):
     result = sim.solve(save_at=np.linspace(0, 1, 5))
 
     assert list(result.data_vars) == ["x"]
-    assert sim.compiled.func(0, [2], [0], [0]) == np.array([1.0])
+    p = sim.create_problem().p
+    assert sim.compiled.func(0, [2], p, [0]) == np.array([1.0])
 
 
 @mark.parametrize("f", [non_instance, instance])
@@ -90,7 +91,8 @@ def test_mass_action_in_simulator(f):
 
     assert list(result.data_vars) == ["x"]
 
-    assert sim.compiled.func(0, [2], [0], [0]) == np.array([6.0])
+    p = sim.create_problem().p
+    assert sim.compiled.func(0, [2], p, [0]) == np.array([6.0])
 
 
 def test_units_in_rate_law():

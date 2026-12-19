@@ -371,7 +371,8 @@ def build_equation_maps(
                         new_parameter = Parameter(default=named.default)
                         new_parameter.__set_name__(named.parent, named.name)
                         parameters.add(new_parameter)
-                        add_to_initials(new_parameter, named.default)
+                        # Its value is the constant, which with_values can change.
+                        add_to_initials(new_parameter, named)
                     else:
                         parameters.add(named)
                 add_to_initials(named, named.default)
@@ -445,8 +446,16 @@ def replace_algebraic_equations(
         for j, value in enumerate(event.assignments.values()):
             event_content[("event", i, j)] = value
 
+    # The parameter generated for each constant has its name, and it as its value.
+    constants = {
+        value: p
+        for p in maps.parameters
+        if isinstance(value := maps.mapper[p], Constant) and str(value) == str(p)
+    }
+
     content = {
         **maps.mapper,
+        **constants,
         **maps.func[0],
         **maps.func[1],
         **event_content,
