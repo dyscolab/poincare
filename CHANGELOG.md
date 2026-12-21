@@ -39,6 +39,7 @@
 - fix: `LSODA` raises `RuntimeError` when `odeint` stops before the end. It only warned, and returned wrong values. `odeint` can now take 100000 steps between two points of `save_at`, instead of 500.
 - Added `Simulator.with_events(events, append=True, recompile=False)`, which returns a simulator with more events than those of the system: `sim.with_events({"dose": Event(Model.t > 1, {Model.x: 2})})`. It gives the same results as declaring them in the `System`, and reuses the compiled equations. Events that need other equations, such as a parameter that follows an expression of the state, raise `ValueError` unless `recompile=True`.
 - fix: `with_values` changes constants used in equations. The new value was ignored.
+- fix: the error for simultaneous events that change a component to different values names the component, instead of `y` or `args[0]`, and shows the time as a plain number.
 
 ## 1.3.1
 

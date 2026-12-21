@@ -7,6 +7,7 @@ from pytest import mark
 from symbolite import real
 
 from .. import (
+    Derivative,
     Event,
     Independent,
     Parameter,
@@ -237,6 +238,56 @@ def test_simultaneous_events():
     assert float(ds.a[-1]) == 1
     assert float(ds.b[-1]) == 2
     assert float(ds.x[-1]) == pytest.approx(3)
+
+
+@mark.parametrize("by_time", [True, False])
+@mark.parametrize("target", ["z", "v", "a", "follows", "frozen"])
+def test_conflict_names_the_component(by_time, target):
+    class Inner(System):
+        # Other components come first in the state and in the parameters.
+        x: Variable = initial(default=0)
+        z: Variable = initial(default=0)
+        v: Derivative = z.derive(initial=0)
+        _a: Parameter = assign(default=0)
+        a: Parameter = assign(default=0)
+        eq_x = x.derive() << 1 + 0 * (a + _a)
+        eq_z = v.derive() << 0
+
+    class Model(System):
+        t = Independent(default=0)
+        m = Inner()
+        trigger = (t if by_time else m.x) > 1
+        first = Event(
+            trigger,
+            {
+                "z": {m.z: 1},
+                "v": {m.v: 1},
+                "a": {m.a: 1},
+                "follows": {m.a: m.x},
+                "frozen": {m.a: m.x},
+            }[target],
+            frozen=target == "frozen",
+        )
+        second = Event(
+            trigger,
+            {
+                "z": {m.z: 2},
+                "v": {m.v: 2},
+                "a": {m.a: 2},
+                "follows": {m.a: 2 * m.x},
+                "frozen": {m.a: 2 * m.x},
+            }[target],
+            frozen=target == "frozen",
+        )
+
+    name = {"z": Model.m.z, "v": Model.m.v}.get(target, Model.m.a)
+    with pytest.raises(ValueError) as info:
+        Simulator(Model).solve(save_at=[0, 2])
+    message = str(info.value)
+    assert f" and change {name} to different values. " in message
+    assert message.endswith("Events: first, second.")
+    # The time is a plain number.
+    assert float(message.split("t=")[1].split()[0]) == pytest.approx(1)
 
 
 def test_raw_events_still_work():

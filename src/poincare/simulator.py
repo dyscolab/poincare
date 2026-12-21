@@ -5,7 +5,7 @@ import itertools
 import numbers
 from collections import ChainMap
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -71,6 +71,8 @@ class Problem:
     "Recomputes the modes of locked conditions, at t0 and after every change."
     event_roots: Callable[[Array1d], Sequence[Array1d]] | None = None
     "Times where each event can cross, or None if some depend on the solution."
+    event_changes: Mapping[str, Iterable[Components]] = field(default_factory=dict)
+    "Components that each event of the system changes, by name, for errors."
 
 
 def rescale(q: Number | pint.Quantity[Any]) -> Number:
@@ -507,6 +509,10 @@ class Simulator:
             events=self.compiled.events,
             mode_init=mode_init,
             event_roots=self.compiled.event_roots,
+            event_changes={
+                str(e): e.changes
+                for e in (*self._compiler.events, *self._added_events.values())
+            },
         )
 
     def solve(

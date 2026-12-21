@@ -153,12 +153,27 @@ def _after_changes(problem: Problem):
     return after_changes
 
 
-def _with_event_names(
-    error: EventLoopError | SimultaneousChangeError, names: Sequence[str]
+def _with_names(
+    error: EventLoopError | SimultaneousChangeError,
+    problem: Problem,
+    events: Sequence[Events] = (),
 ) -> Exception:
-    involved = ", ".join(names[i] for i in error.events)
-    new_type = RuntimeError if isinstance(error, EventLoopError) else ValueError
-    return new_type(f"{error} Events: {involved}.")
+    """The error with the names of the events, and of the components they change."""
+    names = _event_names(problem, events)
+    involved = [names[i] for i in error.events]
+    suffix = f"Events: {', '.join(involved)}."
+    if isinstance(error, EventLoopError):
+        return RuntimeError(f"{error} {suffix}")
+    # The error has only the position of the array that they change. Events passed
+    # to solve don't declare their changes.
+    changes = [problem.event_changes.get(name, ()) for name in involved]
+    shared = [str(k) for k in changes[0] if all(k in c for c in changes[1:])]
+    if len(shared) == 0:
+        return ValueError(f"{error} {suffix}")
+    return ValueError(
+        f"events fire at the same time t={float(error.t)!r} and change "
+        f"{', '.join(shared)} to different values. {suffix}"
+    )
 
 
 def _solve_ivp_scipy(
@@ -198,8 +213,7 @@ def _solve_ivp_scipy(
             **options,
         )
     except (EventLoopError, SimultaneousChangeError) as error:
-        names = _event_names(problem, events)
-        raise _with_event_names(error, names) from error
+        raise _with_names(error, problem, events) from error
     except ValueError as error:
         # scipy's root finding for an event, when a condition stays within rounding
         # of zero: the solution slides along a threshold or events accumulate.
@@ -694,7 +708,7 @@ def _solve_segments(
                     (p, None),
                 )
             except SimultaneousChangeError as error:
-                raise _with_event_names(error, _event_names(problem, ())) from error
+                raise _with_names(error, problem) from error
         if mode_init is not None:
             p = mode_init(stop.t_after, y0, p)
         if len(changing) > 0:
