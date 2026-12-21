@@ -156,7 +156,8 @@ class Room(System):
     different values raise an error.
   - Variables and derivatives are reset once. A changed `Parameter` **follows** its new
     expression (`{F: k * x**2}` keeps tracking `x`). `frozen=True` evaluates it once at the
-    event time (SBML semantics).
+    event time (SBML semantics). A change that uses the parameter itself, such as
+    `{k: k / 2}`, needs `frozen=True`.
   - `terminal=True` stops the simulation at the event (after applying its changes).
     Counts (`terminal=3`) are not supported yet.
 - The output has **two rows at each change**: the values just before it at the event time,
@@ -236,6 +237,11 @@ result = sim.solve()
   default `atol=1e-6`. The run then "succeeds" with nonsense (for example product exceeding
   substrate). Set `atol` a few orders below the smallest base-unit magnitude
   (`atol=1e-27` for ~1e-18 mol). Check conservation to confirm.
+- `with_tolerances(rtol=None, atol=None)` (newer poincare, not on PyPI yet) sets the
+  tolerances for any solver, and is used instead of those of `with_solver`. `atol` can be a
+  quantity, for the variables with its units, or a dict from variables to tolerances:
+  `sim.with_tolerances(rtol=1e-8, atol={Model.x: 1 * u.pM, Model.n: 1e-3 * u.amol})`. The
+  other variables keep the `atol` of the solver. A plain number is in SI base units.
 - `LSODA` with a `save_at` and no events (or only events at fixed times) uses scipy's
   `odeint` internally. Otherwise it uses `solve_ivp`. If `odeint` fails, it raises
   `RuntimeError`: add more points to `save_at` or change the solver, unless the solution
@@ -253,7 +259,8 @@ result = sim.solve()
   `sim.with_times(save_at=t).solve()` equals `sim.solve(save_at=t)`. **Not in 1.2.0:**
   there, pass the times to `solve`.
 - **Debugging:** `prob = sim.create_problem()` exposes `prob.y` and `prob.p` (initial state
-  and parameters in base units, ordered like `sim.compiled.variables` / `.parameters`)
+  and parameters in base units, ordered like `sim.compiled.variables` / `.parameters`; in
+  newer versions, `prob.y` has amounts for the concentrations of simbio compartments)
   and `prob.rhs(t, y, p, dy)`, so you can evaluate the right-hand side by hand.
 - In newer poincare (not on PyPI yet): `sim.used_variables` and `sim.used_parameters` list
   the components the simulation uses. `compiled.parameters` also holds parameters
@@ -299,8 +306,8 @@ display, save figures (`plt.savefig(...)`) instead of calling `plt.show()`, or s
 
 ## Reaction primitives
 
-`poincare.reactions` defines `Reactant`, `reaction_initial`, `RateLaw`, `MassAction` and
-`AbsoluteRateLaw`. simbio re-exports and extends them, and jablonski transitions wrap
+`poincare.reactions` defines `Reactant`, `reaction_initial`, `RateLaw`, `MassAction`,
+`AbsoluteRateLaw` and, in newer versions, `AbsoluteMassAction` and `as_concentration`. simbio re-exports and extends them, and jablonski transitions wrap
 `MassAction`. Usage is documented in [simbio.md](simbio.md#reactions).
 
 **Newer than 1.2.0:** a `Parameter` can be a reactant. It acts as a **constant species**

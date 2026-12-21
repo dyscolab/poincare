@@ -243,6 +243,8 @@ ds = rsim.solve(rng=1)  # n_points equal intervals → n_points + 1 rows
     keep the copy numbers).
   - Variable values may use dimensionless units such as `u.count` (`20 * u.count` is 20
     copies). Amounts of substance (`u.molecule`, `u.mol`) raise `DimensionalityError`.
+    In newer versions, concentrations in a simbio `Compartment` are converted to copies
+    with its volume (without units). Before, the volume was ignored.
     Releases up to 1.2.0 accepted them silently but converted them to moles, so
     `1000 * u.molecule` became 0 copies. Keep stochastic models unitless or use `u.count`.
   - Constant species (`Parameter` reactants, see

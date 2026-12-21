@@ -1,10 +1,21 @@
 import numpy as np
 import pint
-from pytest import mark
+from pytest import mark, raises
 
 from ...simulator import Simulator
 from ...types import Constant, Parameter, System, Variable, assign, initial
-from ..reactions import MassAction, RateLaw, Reactant, reaction_initial
+from .. import reactions
+from ..reactions import (
+    AbsoluteMassAction,
+    MassAction,
+    RateLaw,
+    Reactant,
+    as_concentration,
+    compensate_volume,
+    get_size,
+    make_concentration,
+    reaction_initial,
+)
 
 ureg = pint.UnitRegistry()
 
@@ -304,3 +315,95 @@ def test_bare_reactant_in_subsystem():
     (reactant,) = Model.sub.r.reactants
     assert reactant.variable is Model.x
     assert reactant.stoichiometry == 2
+
+
+class Place(System, abstract=True):
+    """A place with a size, as the compartments of simbio."""
+
+
+class Molecule(Variable):
+    """An amount in the Place that contains it."""
+
+
+@get_size.register
+def get_size_molecule(v: Molecule):
+    return v.parent.size
+
+
+@make_concentration.register
+def make_concentration_molecule(v: Molecule):
+    return v / v.parent.size
+
+
+@compensate_volume.register
+def compensate_volume_molecule(v: Molecule, rhs, reaction_is_concentration: bool):
+    return rhs * v.parent.size if reaction_is_concentration else rhs
+
+
+def _exchange(law, **kwargs):
+    class Outside(Place):
+        size: Parameter = assign(default=10)
+        x: Molecule = Molecule(initial=10)
+
+    class Inside(Place):
+        size: Parameter = assign(default=1)
+        x: Molecule = Molecule(initial=0)
+
+    class Model(System):
+        outside = Outside()
+        inside = Inside()
+        enter = law(reactants=[outside.x], products=[inside.x], **kwargs)
+        leave = law(reactants=[inside.x], products=[outside.x], **kwargs)
+
+    return Model
+
+
+def test_absolute_mass_action_between_places():
+    times = np.linspace(0, 10, 5)
+    ds = Simulator(_exchange(AbsoluteMassAction, rate=2)).solve(save_at=times)
+    np.testing.assert_allclose(ds["outside.x"] + ds["inside.x"], 10)
+    # The concentrations become equal, not the amounts.
+    np.testing.assert_allclose(ds["inside.x"][-1], ds["outside.x"][-1] / 10, rtol=1e-3)
+
+
+@mark.parametrize(
+    "law, kwargs, absolute",
+    [
+        (MassAction, {"rate": 1}, "AbsoluteMassAction"),
+        (RateLaw, {"rate_law": 1}, "AbsoluteRateLaw"),
+    ],
+)
+def test_relative_rate_between_places(law, kwargs, absolute):
+    with raises(ValueError, match=f"different sizes .* Use {absolute}"):
+        _exchange(law, **kwargs)
+    _exchange(getattr(reactions, absolute), **kwargs)
+
+
+def test_relative_rate_with_a_variable_outside_of_places():
+    with raises(ValueError, match="y is not in a place with a size"):
+
+        class Model(Place):
+            size: Parameter = assign(default=2)
+            x: Molecule = Molecule(initial=1)
+            y: Variable = initial(default=0)
+            r = MassAction(reactants=[x], products=[y], rate=1)
+
+
+def test_as_concentration():
+    class Model(Place):
+        size: Parameter = assign(default=2)
+        x: Molecule = Molecule(initial=1)
+        y: Molecule = Molecule(initial=0)
+        r = RateLaw(reactants=[x], products=[y], rate_law=3 * as_concentration(x))
+
+    class Plain(System):
+        x: Variable = initial(default=1)
+        y: Variable = initial(default=0)
+        r = RateLaw(reactants=[x], products=[y], rate_law=3 * as_concentration(x))
+
+    times = np.linspace(0, 1, 3)
+    np.testing.assert_allclose(
+        Simulator(Model).solve(save_at=times)["x"],
+        Simulator(Plain).solve(save_at=times)["x"],
+        rtol=1e-6,
+    )

@@ -60,6 +60,11 @@ tools (steady state, oscillations, sweeps, fits).
 
   1. Collect equations. Several equations for the same derivative are
      **summed**, which is how reactions combine.
+  1. Each variable with a `state_factor` is replaced by a `State` in the variables to
+     integrate, with its own initial value and equation (`introduce_states`). The
+     variable becomes an algebraic expression, `state / factor`, kept in
+     `Compiled.definitions` for transforms and added events. `Compiled.variables` has what
+     `y` has, and `Simulator.used_variables` the components of the system.
   1. Parameters whose default depends on variables or time become
      algebraic and are substituted into the equations.
   1. Constants used in equations become parameters.
@@ -81,9 +86,10 @@ tools (steady state, oscillations, sweeps, fits).
   handler.
 
 - **Extension points** (`functools.singledispatch`): `symbolite.ops.translate`,
-  `types.get_default`, `units.strip_node`, and in `reactions/reactions.py`
-  `compensate_volume` and `make_concentration`. simbio registers its own
-  `compensate_volume` and `make_concentration` implementations.
+  `types.get_default`, `units.strip_node`, `types.state_factor`, and in
+  `reactions/reactions.py` `compensate_volume`, `make_concentration` and `get_size`.
+  simbio registers its own implementations of the last four. poincare itself has no
+  volumes: keep it that way.
 
 ## Invariants and constraints
 

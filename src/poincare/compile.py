@@ -11,6 +11,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from types import ModuleType
 from typing import (
     Any,
@@ -50,6 +51,7 @@ from .types import (
     Parameter,
     System,
     Variable,
+    state_factor,
 )
 from .units import strip_quantities
 
@@ -133,6 +135,25 @@ class Compiled[V, F]:
     added events. Their values cannot be set."""
     changed: frozenset[Parameter] = frozenset()
     "Parameters that events change."
+    definitions: Mapping[Variable, ExprRHS] = field(default_factory=dict)
+    """Variables that are not integrated, as expressions of the State that is. Their
+    value in ``mapper`` is only the initial one."""
+
+
+class State(Variable):
+    """What the solver integrates instead of a variable (see ``types.state_factor``)."""
+
+    def __init__(self, variable: Variable):
+        super().__init__(initial=None)
+        self.variable = variable
+        self.equation_order = variable.equation_order
+        object.__setattr__(self, "name", f"_{variable.name}_state")
+        object.__setattr__(self, "parent", variable.parent)
+
+
+def variable_of(x: Variable | Derivative) -> Variable | Derivative:
+    """The component of the system that a component of the state stands for."""
+    return x.variable if isinstance(x, State) else x
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -275,6 +296,18 @@ def jax_assignment(name: str, index: str, value: str) -> str:
     return f"{name} = {name}.at[{index}].set({value})"
 
 
+def frozen_hint(cycle: Sequence[Parameter], lowering: EventLowering) -> str:
+    """Suggest frozen=True if a circular definition comes from an event."""
+    for parameter, dependency in pairwise(cycle):
+        for event, value in lowering.followed.get(parameter, ()):
+            if any(named == dependency for named in yield_named(value)):
+                return (
+                    f". The event {event} makes {parameter} follow an expression; "
+                    "use frozen=True to set it to the value at the event"
+                )
+    return ""
+
+
 def build_equation_maps(
     system: System | type[System],
     lowering: EventLowering | None = None,
@@ -325,6 +358,17 @@ def build_equation_maps(
 
     expanding: list[Parameter] = []  # parameters whose defaults are being processed
 
+    def needs_state(variable: Variable) -> bool:
+        """Whether a variable must be integrated even if no equation uses it.
+
+        Otherwise it is replaced by its initial value in the outputs. That is wrong with
+        a factor, as only its state is constant, and if the initial value is an
+        expression of something that changes, as it must be evaluated only once.
+        """
+        return has_state(variable) or (
+            variable.equation_order is None and is_dynamic(variable.initial)
+        )
+
     def process_symbol(symbol, *, equation: bool):
         """
         Extracts components from equations, adds them to sets for each type (Independent, Parameter, Variable)
@@ -337,16 +381,12 @@ def build_equation_maps(
             if isinstance(named, Independent):
                 independent.add(named)
             elif isinstance(named, Variable):
+                if (equation or needs_state(named)) and named not in variables:
+                    variables.add(named)
+                    process_symbol(state_factor(named), equation=True)
                 if named.equation_order is None:
                     add_to_initials(named, named.initial)
-                    if equation:
-                        variables.add(named)
-                        # named.derivatives[1] = named.derive()
-                        # named.equation_order = 1
-                        # add_to_equations[named.derive()] = 0
                 else:
-                    if equation:
-                        variables.add(named)
                     for order in range(named.equation_order):
                         der = get_derivative(named, order)
                         add_to_initials(der, der.initial)
@@ -358,7 +398,9 @@ def build_equation_maps(
                 if named in expanding:
                     cycle = [*expanding[expanding.index(named) :], named]
                     raise ValueError(
-                        "circular definition: " + " -> ".join(map(str, cycle))
+                        "circular definition: "
+                        + " -> ".join(map(str, cycle))
+                        + frozen_hint(cycle, lowering)
                     )
                 algebraic[named] = default_of(named)
                 expanding.append(named)
@@ -389,6 +431,7 @@ def build_equation_maps(
             else:
                 process_symbol(target, equation=True)
             process_symbol(value, equation=True)
+
     for symbol in system._yield(Independent | Constant | Parameter | Variable):
         process_symbol(symbol, equation=False)
     for symbol in lowering.hidden:
@@ -418,6 +461,78 @@ def build_equation_maps(
         algebraic=frozenset(algebraic),
         changed=frozenset(lowering.changed),
     )
+
+
+def has_state(variable: Variable) -> bool:
+    """Whether the solver integrates a State instead of the variable."""
+    factor = state_factor(variable)
+    return not (isinstance(factor, Number) and factor == 1)
+
+
+def introduce_states(
+    maps: Compiled[
+        Variable, tuple[dict[Derivative, ExprRHS], dict[Parameter, ExprRHS]]
+    ],
+) -> Compiled[Variable, tuple[dict[Derivative, ExprRHS], dict[real.Real, ExprRHS]]]:
+    """Replace each variable with a factor by a State in the variables to integrate.
+
+    The variable becomes an algebraic expression of its state, which
+    replace_algebraic_equations substitutes in the equations and events.
+    """
+    states = {v: State(v) for v in maps.variables if has_state(v)}
+    if len(states) == 0:
+        return maps
+
+    equations, algebraic = maps.func
+    equations, algebraic, mapper = dict(equations), dict(algebraic), dict(maps.mapper)
+    definitions = {}
+    for variable, state in states.items():
+        factor = state_factor(variable)
+        definitions[variable] = state / factor
+        mapper[state] = variable * factor
+        if variable.equation_order is None:
+            continue
+        if variable.equation_order != 1:
+            raise NotImplementedError(
+                f"{variable} is integrated as {variable} * {factor}, "
+                "which is not supported for equations of order "
+                f"{variable.equation_order}"
+            )
+        derivative = get_derivative(variable, 1)
+        rate = equations.pop(derivative)
+        equations[get_derivative(state, 1)] = rate * factor
+        # Other equations can use the derivative of the variable, which is not `rate` if
+        # the factor changes: (state / factor)' = rate - variable * factor' / factor.
+        if isinstance(factor, Variable):
+            growth = maps.func[0].get(get_derivative(factor, 1), 0)
+            algebraic[derivative] = rate - variable * growth / factor
+        elif not depends_on_at_least_one_variable_or_time(factor):
+            algebraic[derivative] = rate
+
+    return replace(
+        maps,
+        variables=[states.get(v, v) for v in maps.variables],
+        mapper=mapper,
+        func=(equations, algebraic | definitions),
+        events=[
+            replace(e, assignments=change_states(e.assignments, states))
+            for e in maps.events
+        ],
+        definitions=definitions,
+    )
+
+
+def change_states(
+    assignments: Mapping[Any, ExprRHS], states: Mapping[Variable, State]
+) -> dict[Any, ExprRHS]:
+    """The changes of an event, with the new states instead of the new variables.
+
+    The factor is that from before the event, as every other value.
+    """
+    return {
+        states.get(k, k): v * state_factor(k) if k in states else v
+        for k, v in assignments.items()
+    }
 
 
 def replace_algebraic_equations(
@@ -481,7 +596,8 @@ def replace_algebraic_equations(
         )
         for i, event in enumerate(maps.events)
     ]
-    return replace(maps, func=equations, events=events)
+    definitions = {v: content[v] for v in maps.definitions}
+    return replace(maps, func=equations, events=events, definitions=definitions)
 
 
 def build_first_order_symbolic_ode(
@@ -518,7 +634,7 @@ def build_first_order_symbolic_ode(
     return replace(
         maps,
         variables=variables,
-        output={str(v): v for v in variables},
+        output={str(v): v for v in map(variable_of, variables)},
         func=diff_eqs,
     )
 
@@ -772,7 +888,8 @@ class SystemCompiler:
         self.equation_maps = build_equation_maps(
             system=self.system, lowering=self.lowering, equations=equations
         )
-        self.no_algebraics = replace_algebraic_equations(maps=self.equation_maps)
+        self.with_states = introduce_states(maps=self.equation_maps)
+        self.no_algebraics = replace_algebraic_equations(maps=self.with_states)
         self.symbolic = build_first_order_symbolic_ode(maps=self.no_algebraics)
         if lock_conditions:
             self.symbolic = lock_piecewise_conditions(self.symbolic)
@@ -795,6 +912,9 @@ def compile_transform(
     expresions: Mapping[str, real.Real] | None = None,
 ) -> Compiled[Variable | Derivative, Transform]:
     assert compiled.libsl is not None
+
+    if expresions is None and len(compiled.definitions) > 0:
+        expresions = compiled.output
 
     if expresions is None:
         return Compiled(
@@ -841,6 +961,7 @@ def compile_transform(
     content = {
         **expresions,
         **compiled.mapper,
+        **compiled.definitions,
         **root,
     }
     content = eval_content(

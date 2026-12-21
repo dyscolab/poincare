@@ -1,6 +1,6 @@
 import copy
 import dataclasses
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any, Self
 
 try:
@@ -26,10 +26,13 @@ from ...types import (
     Constant,
     Equation,
     Event,
+    Independent,
     Initial,
     Number,
     Parameter,
     System,
+    Variable,
+    state_factor,
 )
 from ..reactions import MassAction, RateLaw, Reactant
 from . import _librebop
@@ -56,7 +59,11 @@ class RebopSimulator:
         self._sim = Simulator(model, lock_conditions=False)
         self._sim.compiled = dataclasses.replace(self._sim.compiled, func=None)
         self._variable_map = {
-            k: str(k).replace(".", "__") for k in self._sim.compiled.variables
+            k: str(k).replace(".", "__") for k in self._sim.used_variables
+        }
+        # Variables that no reaction changes, such as sizes, are not molecule numbers.
+        self._constants = {
+            k for k in self._sim.used_variables if k.equation_order is None
         }
         self.upto_t = None
         self.n_points = None
@@ -96,7 +103,7 @@ class RebopSimulator:
         rsim.n_points = n_points
         return rsim
 
-    def _build(self, p: Mapping[Parameter, float], /):
+    def _build(self, p: Mapping[Node, float], /):
         rebop = Gillespie()
         for r in self.model._yield(RateLaw):
             rebop_rate = self._get_rebop_rate(r, p)
@@ -173,9 +180,16 @@ class RebopSimulator:
 
         self._check_copy_numbers()
         problem = self._sim.create_problem()
-        y = {k: int(v) for k, v in zip(self._variable_map.values(), problem.y)}
+        states = dict(zip(self._sim.used_variables, problem.y))
+        constants = {k: float(states[k]) for k in self._constants}
+        # The product of a concentration and a volume can be just below an integer.
+        y = {
+            self._variable_map[k]: int(round(v, 6))
+            for k, v in states.items()
+            if k not in constants
+        }
         p = dict(zip(self._sim.compiled.parameters, problem.p))
-        rebop = self._build(p)
+        rebop = self._build(p | constants)
         # A single generator gives each run an independent random stream, even when
         # rng is an integer seed.
         rng = np.random.default_rng(rng)
@@ -190,13 +204,15 @@ class RebopSimulator:
                 sparse=sparse,
                 var_names=var_names,
             )
-            ds = ds[
-                sorted(ds.data_vars)
-            ]  # Sort data Variables to make order consistent with  the rest of Poincare
-
-            # Apply transform
-            solved_y = ds.to_dataarray().values
+            # Apply transform, with the variables in the same order as the state.
             t = ds["time"].values
+            solved_y = np.array(
+                [
+                    np.full(t.shape, constants[k]) if k in constants else ds[name]
+                    for k, name in self._variable_map.items()
+                    if k in constants or name in ds
+                ]
+            )
             sol = Solution(t, solved_y)
             solution = _transform(problem=problem, solution=sol)
             ys.append(solution.y)
@@ -234,12 +250,13 @@ class RebopSimulator:
         units such as ``u.count`` are accepted. Transform outputs may have
         units, so only the variables are checked.
         """
-        sim = self._sim.with_transform(None)
-        scales = sim.create_problem().scale
-        for name, scale in zip(sim.transform.output, scales):
-            if isinstance(scale, pint.Quantity) and not scale.dimensionless:
+        states = self._sim.with_transform(None).create_problem().states
+        for name, value in zip(self._sim.used_variables, states):
+            if name in self._constants:
+                continue
+            if isinstance(value, pint.Quantity) and not value.dimensionless:
                 raise pint.DimensionalityError(
-                    scale.units,
+                    value.units,
                     "dimensionless",
                     extra_msg=(
                         f" for the initial value of {name}. Stochastic simulation "
@@ -247,64 +264,55 @@ class RebopSimulator:
                     ),
                 )
 
-    def _get_rebop_rate(self, r: RateLaw, p: Mapping[Parameter, Number]):
-        if isinstance(r, MassAction):
-            rate = r.rate
-            for reactant in r.reactants:
-                if isinstance(reactant.variable, Parameter):
-                    rate = rate * reactant.variable**reactant.stoichiometry
-            if isinstance(rate, Number):
-                return rate
-            if isinstance(rate, Constant):
-                return get_by_name(p, rate)
-            if isinstance(rate, Parameter) and isinstance(rate.default, Number):
-                return p[rate]
-            # Check if the rate can be compiled to a constant
-            if not depends_on_at_least_one_variable_or_time(rate):
-                rate = substitute(
-                    rate,
-                    {
-                        named: replace_algebraic_expressions(named, p)
-                        for named in yield_named(rate)
-                        if isinstance(named, Parameter | Constant)
-                    },
-                )
-                return float(translate(rate, libstd))
+    def _get_rebop_rate(self, r: RateLaw, p: Mapping[Node, Number]) -> Number | str:
+        """Rate in molecules/time, as a function of the numbers of molecules.
 
-        # Replace parameters and constant for numeric values or expressions that depend only on Variables
-        new_expression = {}
-        for named in yield_named(r.rate_law):
-            if isinstance(named, Parameter | Constant):
-                new_expression[named] = replace_algebraic_expressions(named, p)
-        no_algebraics = substitute(r.rate_law, new_expression)
+        It is a number for mass action, as rebop multiplies it by the reactants.
+        """
+        law = r.rate_law
+        if r.concentration and r.size is not None:
+            law = law * r.size
 
-        # Replace Variables for pure Reals of the same name so it will translate to it's name and not it's initial
-        reps = {}
-        for named in yield_named(no_algebraics):
-            if isinstance(named, Node):
-                # TODO: is there a legitimate reason for there to be Nodes other than Variable? Or should it throw an error if it finds any?
-                reps[named] = Real(self._variable_map.get(named, named.name))
-        new_rate = substitute(no_algebraics, reps)
-        translated = translate(new_rate, _librebop)
+        constants = {k: v for k, v in p.items() if isinstance(k, Variable)}
+        if isinstance(r, MassAction) and not depends_on_at_least_one_variable_or_time(
+            substitute(r.rate, constants)
+        ):
+            one_molecule = self._replace_values(law, p, lambda name: 1)
+            return float(translate(one_molecule, libstd))
+
+        translated = translate(self._replace_values(law, p, Real), _librebop)
         return getattr(translated, "text", translated)
 
+    def _replace_values(
+        self,
+        expr: Any,
+        p: Mapping[Node, Number],
+        molecules: Callable[[str], Real | Number],
+    ) -> Any:
+        """Replace parameters by their values, and species by numbers of molecules."""
 
-def replace_algebraic_expressions(
-    expr: Real, p: Mapping[Parameter, Number]
-) -> Real | Number:
-    if isinstance(expr, Constant):
-        return get_by_name(p, expr)
-    elif isinstance(expr, Parameter):
-        if isinstance(expr.default, Real):
-            substitutions = {
-                named: replace_algebraic_expressions(named, p)
-                for named in yield_named(expr.default)
-            }
-            return substitute(expr.default, substitutions)
-        else:
-            return p[expr]
-    else:
-        return expr
+        def value(named):
+            if named in p:
+                return p[named]
+            match named:
+                case Independent():
+                    raise TypeError("Rates that depend on time can't be simulated")
+                case Variable():
+                    # A concentration is the number of molecules over the volume.
+                    factor = replace_values(state_factor(named))
+                    return molecules(self._variable_map[named]) / factor
+                case Constant():
+                    return get_by_name(p, named)
+                case Parameter():
+                    return replace_values(named.default)
+            return named
+
+        def replace_values(expr):
+            if not isinstance(expr, Real):
+                return expr
+            return substitute(expr, {x: value(x) for x in yield_named(expr)})
+
+        return replace_values(expr)
 
 
 def get_by_name(dict: Mapping[Node, Any], item: Node) -> Any:

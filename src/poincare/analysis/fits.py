@@ -459,7 +459,7 @@ class Fitter:
         return np.concatenate(residuals)
 
     def _check_tolerances(self) -> None:
-        solver = self.sim.solver
+        solver = self.sim._solver_for()
         rtol = getattr(solver, "rtol", None)
         atol = getattr(solver, "atol", None)
         if rtol is None or atol is None:
@@ -494,7 +494,7 @@ class Fitter:
         balances those errors against the truncation error of the central
         difference. Steps are clipped to the bounds (one-sided at a bound).
         """
-        rtol = getattr(self.sim.solver, "rtol", None)
+        rtol = getattr(self.sim._solver_for(), "rtol", None)
         if rtol is None:
             rtol = np.finfo(float).eps
         rel_step = np.cbrt(np.max(rtol))

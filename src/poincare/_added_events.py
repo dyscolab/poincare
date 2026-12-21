@@ -33,6 +33,7 @@ from ._events import LoweredEvent, make_is_dynamic, merge_crossings
 from ._node import Node
 from .compile import (
     Compiled,
+    State,
     SystemCompiler,
     _build_event_roots,
     _compile_event,
@@ -40,6 +41,7 @@ from .compile import (
     _compile_g,
     build_change_block,
     build_g_block,
+    change_states,
     vector_mapping,
 )
 from .types import (
@@ -142,6 +144,7 @@ def add_events(compiler: SystemCompiler, events: Iterable[Event]) -> Compiled:
 
     time = _find_time(symbolic.independent[0], events)
     variables = set(symbolic.variables)
+    states = {v.variable: v for v in variables if isinstance(v, State)}
     equations = compiler.no_algebraics.func
     # Dicts keep the order: the positions of the compiled parameters don't change.
     parameters = dict.fromkeys(symbolic.parameters)
@@ -158,6 +161,8 @@ def add_events(compiler: SystemCompiler, events: Iterable[Event]) -> Compiled:
             case Variable() | Derivative():
                 if node in variables:
                     return node
+                if node in symbolic.definitions:
+                    return symbolic.definitions[node]
                 if node in equations:
                     return equations[node]
                 raise _NotInState(str(node))
@@ -199,7 +204,9 @@ def add_events(compiler: SystemCompiler, events: Iterable[Event]) -> Compiled:
                     terminal=event.terminal,
                     assignments={
                         resolve(target): resolve_all(value)
-                        for target, value in event.changes.items()
+                        for target, value in change_states(
+                            event.changes, states
+                        ).items()
                     }
                     if str(event) not in reasons
                     else {},

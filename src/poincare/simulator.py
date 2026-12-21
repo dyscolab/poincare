@@ -33,6 +33,7 @@ from .compile import (
     Transform,
     compile_transform,
     depends_on_at_least_one_variable_or_time,
+    variable_of,
 )
 from .types import (
     Array1d,
@@ -45,6 +46,7 @@ from .types import (
     Parameter,
     System,
     Variable,
+    state_factor,
 )
 from .units import select_quantity, try_eval_units
 
@@ -73,6 +75,17 @@ class Problem:
     "Times where each event can cross, or None if some depend on the solution."
     event_changes: Mapping[str, Iterable[Components]] = field(default_factory=dict)
     "Components that each event of the system changes, by name, for errors."
+    values: Sequence[Number | pint.Quantity[Any]] = ()
+    "Initial value of each variable, with its units."
+    states: Sequence[Number | pint.Quantity[Any]] = ()
+    "Initial value of each state, with its units. y has them in base units."
+    factors: Array1d | None = None
+    """Factor between each variable and its state at the initial time (see
+    ``types.state_factor``), in base units. None if every state is the variable."""
+
+    def state_atol(self, atol: float | Array1d) -> float | Array1d:
+        """Absolute tolerance of the states, from that of the variables."""
+        return atol if self.factors is None else np.abs(self.factors) * atol
 
 
 def rescale(q: Number | pint.Quantity[Any]) -> Number:
@@ -89,6 +102,39 @@ def get_scale(q: Number | pint.Quantity) -> Number | pint.Quantity:
         return scale * unit
     else:
         return 1
+
+
+def _atol_of_variables(
+    atol: pint.Quantity | Mapping[Variable | Derivative, Number | pint.Quantity],
+    variables: Sequence[Variable | Derivative],
+    problem: Problem,
+    *,
+    default: float | Array1d,
+) -> Array1d:
+    """Absolute tolerance of each variable in base units."""
+
+    def same_units(q: Number | pint.Quantity, value: Number | pint.Quantity) -> bool:
+        if isinstance(value, pint.Quantity):
+            return value.is_compatible_with(q)
+        return not isinstance(q, pint.Quantity) or q.dimensionless
+
+    out = np.array(np.broadcast_to(default, len(variables)), dtype=float)
+    if isinstance(atol, pint.Quantity):
+        compatible = [same_units(atol, value) for value in problem.values]
+        if not any(compatible):
+            raise ValueError(f"no variable has units compatible with atol = {atol}")
+        out[compatible] = rescale(atol)
+        return out
+
+    for i, (variable, value) in enumerate(zip(variables, problem.values)):
+        if variable in atol:
+            q = atol[variable]
+            if not same_units(q, value):
+                raise ValueError(
+                    f"the atol of {variable}, {q}, has other units than its value, {value}"
+                )
+            out[i] = rescale(q)
+    return out
 
 
 def _eval_units(value: Any) -> Any:
@@ -159,6 +205,7 @@ class Simulator:
         self._added_events: dict[str, Event] = {}
         self.values = {}
         self.solver = solvers.LSODA()
+        self.tolerances = {}
         self.t_span = None
         self.save_at = None
         self.event_times = True
@@ -166,7 +213,7 @@ class Simulator:
     @property
     def used_variables(self) -> list[Variable | Derivative]:
         """The variables integrated by the solver, in the order of the state."""
-        return list(self.compiled.variables)
+        return [variable_of(v) for v in self.compiled.variables]
 
     @property
     def used_parameters(self) -> list[Parameter]:
@@ -327,6 +374,73 @@ class Simulator:
         sim.solver = solver
         return sim
 
+    def with_tolerances(
+        self,
+        *,
+        rtol: float | None = None,
+        atol: float
+        | pint.Quantity
+        | Mapping[Variable | Derivative, float | pint.Quantity]
+        | None = None,
+    ) -> Simulator:
+        """Return a new simulator with other tolerances, used instead of the solver's.
+
+        ``atol`` is the absolute error allowed in the variables, not in the state that
+        the solver integrates. It can be:
+
+        - a number, used for every variable, in base units,
+        - a quantity, used for the variables with compatible units. The others keep
+          the ``atol`` of the solver,
+        - a mapping from variables to their tolerances:
+          ``atol={Model.x: 1 * u.nM, Model.n: 1 * u.fmol}``. The others keep the
+          ``atol`` of the solver.
+
+        If ``rtol`` or ``atol`` is not given, it keeps its value. A new ``atol``
+        replaces the previous one, also if both are mappings.
+        """
+        if rtol is None and atol is None:
+            raise TypeError("must provide rtol and/or atol.")
+        if isinstance(atol, Mapping):
+            variables = self.used_variables
+            for k in atol:
+                if not isinstance(k, Variable | Derivative):
+                    raise TypeError(f"atol must have variables as keys, got {k!r}")
+                if k not in variables:
+                    raise ValueError(
+                        f"{k} is not a variable that the solver integrates"
+                    )
+            atol = dict(atol)
+        elif atol is not None and not isinstance(atol, Number | pint.Quantity):
+            raise TypeError(
+                "atol must be a number, a quantity or a mapping from variables to "
+                f"their tolerances, got {atol!r}"
+            )
+        sim = copy.copy(self)
+        given = {"rtol": rtol, "atol": atol}
+        sim.tolerances = self.tolerances | {
+            k: v for k, v in given.items() if v is not None
+        }
+        return sim
+
+    def _solver_for(self, problem: Problem | None = None) -> solvers.Solver:
+        """The solver with the tolerances of with_tolerances.
+
+        Without a problem, it uses the one with the current values if it needs it.
+        """
+        if len(self.tolerances) == 0:
+            return self.solver
+        tolerances = dict(self.tolerances)
+        if not isinstance(tolerances.get("atol", 0), Number):
+            if problem is None:
+                problem = self.create_problem()
+            tolerances["atol"] = _atol_of_variables(
+                tolerances["atol"],
+                self.used_variables,
+                problem,
+                default=self.solver.atol,
+            )
+        return replace(self.solver, **tolerances)
+
     def with_times(
         self,
         *,
@@ -369,7 +483,7 @@ class Simulator:
         if isinstance(transform, Sequence):
             transform = {str(x): x for x in transform}
         if append and transform is not None:
-            transform = transform | {str(v): v for v in self.compiled.variables}
+            transform = transform | {str(v): v for v in self.used_variables}
         return compile_transform(self.model, self.compiled, transform)
 
     def _eval(self, content: Mapping[Any, Any]) -> dict[Any, Any]:
@@ -447,10 +561,13 @@ class Simulator:
                             q.units, pint.Unit("dimensionless"), extra_msg=f" for {k}"
                         )
 
+        # The tolerances of the states need the factors.
+        factors = {("factor", v): state_factor(v) for v in self.compiled.definitions}
         content = ChainMap(
             values,
             self.compiled.mapper,
             compiled_transform.output,
+            factors,
             {self.compiled.independent[0]: t_span[0]},
         )
 
@@ -462,6 +579,7 @@ class Simulator:
                 (
                     self.compiled.independent[0],
                     *self.compiled.variables,
+                    *factors,
                     *compiled_transform.parameters,
                     *compiled_transform.output,
                 ),
@@ -490,6 +608,14 @@ class Simulator:
             dtype=float,
             count=len(self.compiled.variables),
         )
+        state_factors = None
+        if len(factors) > 0:
+            state_factors = np.array(
+                [
+                    float(rescale(result.get(("factor", v), 1)))
+                    for v in self.used_variables
+                ]
+            )
         p0 = np.fromiter(
             map(rescale, (result[k] for k in compiled_transform.parameters)),
             dtype=float,
@@ -509,6 +635,9 @@ class Simulator:
             events=self.compiled.events,
             mode_init=mode_init,
             event_roots=self.compiled.event_roots,
+            values=[result[k] for k in self.used_variables],
+            states=[result[k] for k in self.compiled.variables],
+            factors=state_factors,
             event_changes={
                 str(e): e.changes
                 for e in (*self._compiler.events, *self._added_events.values())
@@ -569,13 +698,13 @@ class Simulator:
 
         problem = self.create_problem(t_span=t_span)
         dy = problem.rhs(t_span[0], problem.y, problem.p, np.zeros_like(problem.y))
-        undefined = [str(v) for v, d in zip(self.compiled.variables, dy) if np.isnan(d)]
+        undefined = [str(v) for v, d in zip(self.used_variables, dy) if np.isnan(d)]
         if len(undefined) > 0:
             raise ValueError(
                 f"The equations of {', '.join(undefined)} are undefined (NaN) "
                 "at the initial values."
             )
-        solution = self.solver(problem, save_at=save_at, events=events)
+        solution = self._solver_for(problem)(problem, save_at=save_at, events=events)
         if not event_times and getattr(solution, "event_rows", None) is not None:
             keep = ~solution.event_rows
             solution = replace(solution, t=solution.t[keep], y=solution.y[keep])

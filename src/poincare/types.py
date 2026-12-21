@@ -224,6 +224,21 @@ class Variable(Node, Real):
         return self.initial == other.initial and super().__eq__(other)
 
 
+@singledispatch
+def state_factor(variable: Variable) -> Real | Number:
+    """Factor between a variable and the state that the solver integrates.
+
+    The state is ``variable * state_factor(variable)``. An equation
+    ``variable.derive() << f`` changes the state at the rate ``f * factor``, so if the
+    factor changes, the state is what stays constant without equations. The rest of
+    the system, the inputs and the outputs always use the variable.
+
+    Other libraries register it for their own types of variables. The factor can be
+    any expression, and factors other than 1 need variables of first order.
+    """
+    return 1
+
+
 @units.register_with_pint
 class Derivative(Node, Real):
     def __new__(
@@ -912,7 +927,8 @@ class System(Node, metaclass=EagerNamer, abstract=True):
         for k, v in kwargs.items():
             setattr(self, k, v)
         # TODO: is it necessary to also check independent units when an instance is created, or is checking at class creation enough?
-        self._independent_units = infer_independent_units(self)
+        if not any(map(_in_unfinished_class, kwargs.values())):
+            self._independent_units = infer_independent_units(self)
 
     def _copy_from(self, parent: Node):
         # Create a new instance by replacing previous arguments,
@@ -941,6 +957,18 @@ class System(Node, metaclass=EagerNamer, abstract=True):
         name = self.__class__.__name__
         kwargs = ",".join(f"{k}={v}" for k, v in self._kwargs.items())
         return f"{name}({kwargs})"
+
+
+def _in_unfinished_class(value: Any) -> bool:
+    """Whether a component belongs to a class that is still being defined.
+
+    Its parent is not known yet, and the units of the equations can depend on it.
+    The class checks the units of its subsystems when it is complete.
+    """
+    return isinstance(value, Value) and any(
+        isinstance(x, Node) and x.parent is None and x.name != ""
+        for x in yield_named(value)
+    )
 
 
 @units.strip_node.register

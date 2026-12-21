@@ -12,7 +12,11 @@ from symbolite.impl import liblatex
 from symbolite.impl.liblatex._latexexpr import LatexExpr
 from symbolite.ops import substitute, translate, yield_named
 
-from ..compile import build_equation_maps, replace_algebraic_equations
+from ..compile import (
+    build_equation_maps,
+    depends_on_at_least_one_variable_or_time,
+    replace_algebraic_equations,
+)
 from ..types import (
     Constant,
     Derivative,
@@ -22,6 +26,7 @@ from ..types import (
     Parameter,
     System,
     Variable,
+    state_factor,
 )
 from ._line_breaks import PAGE_WIDTH, break_lines, estimate_height, estimate_width
 
@@ -192,12 +197,22 @@ class ToLatex:
                 ",\\ ".join(changes) if changes else "-",
             )
 
+    def _derivative(self, variable: Variable, order: int) -> Latex:
+        factor = state_factor(variable)
+        constant = isinstance(factor, Variable) and factor.equation_order is None
+        if constant or not depends_on_at_least_one_variable_or_time(factor):
+            return latex_derivative(self._name(variable), order)
+        # The equations are those of the variables, before introducing the states. If the
+        # factor changes, `rate` in `variable.derive() << rate` is not the whole rate of
+        # the variable, but (variable * factor)' / factor.
+        name, factor_name = self._name(variable), self._name(factor)
+        inverse = f"\\frac{{1}}{{{factor_name}}}"
+        product = f"\\left({factor_name} \\cdot {name}\\right)"
+        return f"{inverse} {latex_derivative(product, order)}"
+
     def yield_equations(self) -> Iterator[tuple[Latex, Latex]]:
         for der, eq in self.func.items():
-            d = latex_derivative(
-                normalize_eq(der.variable, transform=self.transform, base=self.system),
-                der.order,
-            )
+            d = self._derivative(der.variable, der.order)
             eq = normalize_eq(eq, self.transform, base=self.system)
             yield d, eq
 

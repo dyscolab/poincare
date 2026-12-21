@@ -98,6 +98,8 @@ class EventLowering:
     "with_values on the key changes the value."
     changed: set[Parameter] = field(default_factory=set)
     "Parameters that events change: their dependents are algebraic."
+    followed: dict[Parameter, list[tuple[Event, Any]]] = field(default_factory=dict)
+    "Expressions that parameters follow after an event."
 
 
 def hidden_parameter(owner: Parameter | None, name: str, default: Any) -> Parameter:
@@ -192,6 +194,7 @@ def lower_events(
                 assignments[str(event)][holder] = value
                 pieces.append((holder, selector.eq(k)))
             else:
+                lowering.followed.setdefault(parameter, []).append((event, value))
                 pieces.append((value, selector.eq(k)))
             assignments[str(event)][selector] = k
         lowering.defaults[parameter] = real.piecewise(*pieces, branch_0)

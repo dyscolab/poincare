@@ -65,10 +65,14 @@ def solve_dependencies[TH: Hashable](
         t.update(k for k, v in dependencies.items() if not v)
         # can be done right away
         if not t:
+            # Every item left depends on another: following them ends in a cycle.
+            path = [min(dependencies, key=str)]
+            while path.count(path[-1]) == 1:
+                path.append(min(dependencies[path[-1]], key=str))
+            cycle = path[path.index(path[-1]) :]
             raise ValueError(
-                "Cyclic dependencies exist among these items: {}".format(
-                    ", ".join(repr(x) for x in dependencies.items())
-                )
+                "Cyclic dependencies exist, circular definition: "
+                + " -> ".join(map(str, cycle))
             )
         # and cleaned up
         dependencies = {k: v - t for k, v in dependencies.items() if v}

@@ -9,8 +9,10 @@ import pint
 from symbolite import Real
 from symbolite.abstract import real
 from symbolite.core.call import Call, CallInfo
+from symbolite.core.function import UserFunction
+from symbolite.core.symbolite_object import get_symbolite_info
 from symbolite.core.value import ValueInfo
-from symbolite.ops import substitute, translate
+from symbolite.ops import substitute, translate, traversal
 
 from .. import units
 from .._node import Node, NodeMapper, _ClassInfo
@@ -36,6 +38,41 @@ def compensate_volume(
 @singledispatch
 def make_concentration(v: Variable) -> Real:
     return v
+
+
+@singledispatch
+def get_size(v: Variable) -> Real | None:
+    """Size of the place that contains a variable, or None if it is not in one.
+
+    A rate in concentration/time multiplied by it is a rate in amount/time.
+    """
+    return None
+
+
+as_concentration = UserFunction("as_concentration", output_type=Real)
+"""Concentration of a species in the rate of a RateLaw.
+
+A species is used in a rate law as it is declared, which can be as an amount. This
+gives its concentration in both cases, so a System can be used with any species.
+"""
+
+
+def _replace_concentrations(expr: Any) -> Any:
+    def replace_call(node: Any) -> Any:
+        if not isinstance(node, Real):
+            return traversal.KEEP
+        call = get_symbolite_info(node).value
+        if not isinstance(call, Call):
+            return traversal.KEEP
+        info = get_symbolite_info(call)
+        if info.func is not as_concentration:
+            return traversal.KEEP
+        (species,) = info.args
+        if isinstance(species, Reactant):
+            species = species.variable
+        return make_concentration(species)
+
+    return traversal.transform(expr, replace_call)
 
 
 def as_real(value) -> Real:
@@ -225,6 +262,9 @@ class RateLaw(EquationGroup):
     will contain two equations:
         - `dx/dt = -2 * k`
         - `dy/dt = +k`
+
+    The rate is a concentration/time, so if the variables are in places with a size
+    (see `get_size`) it must be the same one. Use `AbsoluteRateLaw` otherwise.
     """
 
     def __init__(
@@ -237,12 +277,16 @@ class RateLaw(EquationGroup):
     ):
         self.reactants = tuple(Reactant.from_mul(x, parent=self) for x in reactants)
         self.products = tuple(Reactant.from_mul(x, parent=self) for x in products)
-        self.rate_law = (
+        self._rate_law = (
             Parameter(default=rate_law)
             if isinstance(rate_law, (pint.Quantity, pint.Unit))
             else rate_law
         )  # Symbolite can't compile equations if they have explicit units, so if it has units rate_law must be extracted as a Parameter
         self.concentration = concentration
+
+    @property
+    def rate_law(self) -> Real | Initial:
+        return _replace_concentrations(self._rate_law)
 
     def _copy_from(self, parent: System):
         mapper = NodeMapper(parent)
@@ -259,12 +303,60 @@ class RateLaw(EquationGroup):
                 else substitute(v, mapper)
                 for v in self.products
             ],
-            rate_law=substitute(self.rate_law, mapper),
+            rate_law=substitute(self._rate_law, mapper),
         )
-        new.equations = tuple(self._yield_equations())
+        new.concentration = self.concentration
         return new
 
+    @property
+    def equations(self) -> Sequence[Equation]:
+        # They depend on where the variables are, which is not known until the
+        # classes that contain the reaction are complete.
+        return tuple(self._yield_equations())
+
+    @property
+    def size(self) -> Real | None:
+        """Size of the place where all the variables are, or None if they have none.
+
+        Raises a ValueError if a rate in concentration/time is not well defined.
+        """
+        variables = {
+            r.variable
+            for r in (*self.reactants, *self.products)
+            if isinstance(r.variable, Variable)
+        }
+        sizes = {v: get_size(v) for v in sorted(variables, key=str)}
+        different: list[Real] = []
+        for size in sizes.values():
+            if size is not None and not any(size is x for x in different):
+                different.append(size)
+        if len(different) == 0:
+            return None
+        if len(different) > 1:
+            places = ", ".join(f"{v} in {s}" for v, s in sizes.items() if s is not None)
+            raise ValueError(
+                f"{self.name}: a {type(self).__name__} is a concentration/time, but its "
+                f"species are in places with different sizes ({places}). Use {self._absolute}, "
+                "whose rate is an amount/time."
+            )
+        (size,) = different
+        without = [v for v, s in sizes.items() if s is None]
+        if len(without) > 0 and any(
+            s is not None and make_concentration(v) is not v for v, s in sizes.items()
+        ):
+            raise ValueError(
+                f"{self.name}: {', '.join(map(str, without))} is not in a place "
+                f"with a size, but other species are amounts in {size}. Declare it as a "
+                f"species there, or use {self._absolute}, whose rate is an amount/time."
+            )
+        return size
+
+    _absolute = "AbsoluteRateLaw"
+
     def _yield_equations(self) -> Iterator[Equation]:
+        if self.concentration:
+            _ = self.size  # raises if the rate is not well defined
+
         species_stoich: dict[Variable, float] = defaultdict(float)
         for r in self.reactants:
             species_stoich[r.variable] -= r.stoichiometry
@@ -294,11 +386,17 @@ class RateLaw(EquationGroup):
                 except TypeError:
                     pass
                 self.rate_law.__set_name__(cls=cls, name=f"_{name}_rate_law")
-            self.equations = tuple(self._yield_equations())
-        super().__set_name__(cls, name)
+            super().__set_name__(cls, name)
+        else:
+            Node.__set_name__(self, cls, name)
 
 
 class AbsoluteRateLaw(RateLaw):
+    """A RateLaw whose rate is an amount/time.
+
+    Its reactants and products can be in places with different sizes.
+    """
+
     def __init__(
         self,
         *,
@@ -330,7 +428,12 @@ class MassAction(RateLaw):
     will contain two equations:
         - `dx/dt = -2 * k * x**2`
         - `dy/dt = +k * x**2`
+
+    The rate is a concentration/time, as in RateLaw. Use `AbsoluteMassAction` for
+    reactions between places with different sizes.
     """
+
+    _absolute = "AbsoluteMassAction"
 
     def __init__(
         self,
@@ -376,7 +479,6 @@ class MassAction(RateLaw):
             ],
             rate=substitute(self.rate, mapper),
         )
-        new.equations = tuple(self._yield_equations())
         return new
 
     def __set_name__(self, cls: Node, name: str):
@@ -391,17 +493,39 @@ class MassAction(RateLaw):
                 except TypeError:
                     pass
                 self.rate.__set_name__(cls=cls, name=f"_{name}_rate_law")
-            self.equations = tuple(self._yield_equations())
-        super().__set_name__(cls, name)
+            super().__set_name__(cls, name)
+        else:
+            Node.__set_name__(self, cls, name)
+
+
+class AbsoluteMassAction(MassAction):
+    """A MassAction whose rate is an amount/time.
+
+    It depends on the concentrations of the reactants, each one in its own volume, so
+    reactants and products can be in different places. For a passive exchange, `rate`
+    is the permeability times the contact area.
+    """
+
+    def __init__(
+        self,
+        *,
+        reactants: Sequence[Real],
+        products: Sequence[Real],
+        rate: float | Real,
+    ):
+        super().__init__(reactants=reactants, products=products, rate=rate)
+        self.concentration = False
 
 
 @units.strip_node.register
 def strip_rate_law(node: RateLaw, stripper: units.UnitStripper) -> RateLaw:
-    return node.__class__(
+    new = node.__class__(
         reactants=_strip_reactants(node.reactants, node, stripper),
         products=_strip_reactants(node.products, node, stripper),
-        rate_law=stripper.substitute(node.rate_law),
+        rate_law=stripper.substitute(node._rate_law),
     )
+    new.concentration = node.concentration
+    return new
 
 
 @units.strip_node.register

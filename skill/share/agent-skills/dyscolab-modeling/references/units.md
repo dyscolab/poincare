@@ -49,6 +49,8 @@ create a `pint.UnitRegistry()`, even though some older tutorials do.
     `1 / (time · concentration^(n-1))`. For example, `A + B -> AB` takes `1 / (mM · s)`.
   - `RateLaw` rate laws are concentration/time.
   - `AbsoluteRateLaw` rate laws are amount/time.
+  - `AbsoluteMassAction` (newer) with `n` reactant molecules needs
+    `amount / (time · concentration^n)`. For `A -> B`, that is volume/time.
 - **simbio compartments:** species declared with `concentration(...)` take concentration
   units, `amount(...)` takes amount units, and `volume(...)` takes volume units. Volume
   conversions are inserted automatically (see [simbio.md](simbio.md#compartments-and-volume)).

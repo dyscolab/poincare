@@ -396,13 +396,14 @@ def _solve_numbalsoda(
         except TypingError:
             raise TypingError("are you using Backend.NUMBA?") from None
 
+    # numbalsoda takes a single number for each tolerance.
     y, success = solver(
         rhs.address,
         problem.y,
         t_eval=save_at,
         data=problem.p,
-        atol=atol,
-        rtol=rtol,
+        atol=float(np.min(atol)),
+        rtol=float(np.min(rtol)),
     )
     if not success:
         raise RuntimeError("solver did not succeed.")
@@ -768,7 +769,7 @@ class _Base:
             self._solver_class,
             options={
                 "rtol": self.rtol,
-                "atol": self.atol,
+                "atol": problem.state_atol(self.atol),
                 "first_step": self.first_step,
                 "max_step": self.max_step,
             },
@@ -825,7 +826,7 @@ class LSODA(_Base, solver=integrate.LSODA):
                     save_at=save_at,
                     events=events,
                     rtol=self.rtol,
-                    atol=self.atol,
+                    atol=problem.state_atol(self.atol),
                 )
             case None:
                 if save_at is not None and len(events) == 0:
@@ -848,7 +849,7 @@ class LSODA(_Base, solver=integrate.LSODA):
             self._solver_class,
             options={
                 "rtol": self.rtol,
-                "atol": self.atol,
+                "atol": problem.state_atol(self.atol),
                 "first_step": self.first_step,
                 "max_step": self.max_step,
                 "min_step": self.min_step,
@@ -860,7 +861,7 @@ class LSODA(_Base, solver=integrate.LSODA):
     def _odeint(self, problem: Problem, *, save_at: NDArray) -> Solution | None:
         """Solve with odeint, or return None if it does not support the events."""
         options = {
-            "atol": self.atol,
+            "atol": problem.state_atol(self.atol),
             "rtol": self.rtol,
             "h0": self.first_step if self.first_step is not None else 0,
             "hmin": self.min_step,
@@ -929,7 +930,7 @@ class DOP853(_Base, solver=integrate.DOP853):
                     save_at=save_at,
                     events=events,
                     rtol=self.rtol,
-                    atol=self.atol,
+                    atol=problem.state_atol(self.atol),
                 )
             case _:
                 assert_never(self.implementation)

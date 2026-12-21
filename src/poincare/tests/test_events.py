@@ -205,6 +205,32 @@ def test_table():
     assert "bounce" in str(Ball)
 
 
+@mark.parametrize("indirect", [False, True])
+@mark.parametrize("added", [False, True])
+def test_parameter_changed_to_an_expression_of_itself(indirect, added):
+    def model(frozen):
+        class Model(System):
+            t = Independent(default=0)
+            x: Variable = initial(default=0)
+            a: Parameter = assign(default=2)
+            b: Parameter = assign(default=a / 2)
+            eq = x.derive() << a
+            if not added:
+                halve = Event(t > 1, {a: b if indirect else a / 2}, frozen=frozen)
+
+        sim = Simulator(Model).with_transform({"a": Model.a})
+        if added:
+            value = Model.b if indirect else Model.a / 2
+            event = Event(Model.t > 1, {Model.a: value}, frozen=frozen)
+            sim = sim.with_events({"halve": event}, recompile=True)
+        return sim
+
+    with pytest.raises(ValueError, match="circular definition: .*halve.*frozen=True"):
+        model(frozen=False)
+    ds = model(frozen=True).solve(save_at=np.array([0, 2]))
+    assert ds["a"].values[[0, -1]].tolist() == [2, 1]
+
+
 def test_simultaneous_events():
     class Both(System):
         t = Independent(default=0)

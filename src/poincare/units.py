@@ -310,7 +310,16 @@ def strip_units[S: type[System] | System](system: S) -> S:
         return new
 
     old_cls = system
-    namespace = System.__prepare__(old_cls.__name__, (System,))
+    # The new class can't inherit from old_cls or bases with components, which have
+    # units. Use the closest base without them, to keep its behaviour: System, or for
+    # example the Compartment of simbio, which gives a volume to its species.
+    base = next(
+        cls
+        for cls in old_cls.__mro__[1:]
+        if issubclass(cls, System)
+        and not any(isinstance(x, Node) for x in class_namespace(cls).values())
+    )
+    namespace = type(base).__prepare__(old_cls.__name__, (base,))
     annotations = namespace.setdefault("__annotations__", {})
     stripper = UnitStripper(old_cls)
     for name, value in class_namespace(old_cls).items():
@@ -320,7 +329,7 @@ def strip_units[S: type[System] | System](system: S) -> S:
         if name in old_cls._annotations:
             annotations[name] = old_cls._annotations[name]
 
-    new_cls = type(old_cls.__name__, (System,), namespace)
+    new_cls = type(base)(old_cls.__name__, (base,), namespace)
     new_cls._units = _rekey_units(collect_units(old_cls), new_cls)
     return new_cls
 

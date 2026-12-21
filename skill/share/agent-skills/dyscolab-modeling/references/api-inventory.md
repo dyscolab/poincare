@@ -23,7 +23,7 @@ packages, so they are only here when the library is installed.
 | `poincare.analysis` | `SteadyState`, `Oscillations`, `Sweeper`, `fit_result`; *(newer)* `Fitter`, `fit_steady_state`, `make_target` | [analysis.md](analysis.md) |
 | `poincare.analysis.fits` | `fit_result` (1.2.0 only; newer in `poincare.analysis.fit_wrappers`), `make_target`; *(newer)* `Fitter`, `FitResult`, `Covariance`, `ToleranceWarning`, `CovarianceWarning` | [analysis.md](analysis.md#fitting-parameters-to-data) |
 | `poincare.units` *(newer)* | `strip_units` | [units.md](units.md) |
-| `poincare.reactions` | `Reactant`, `reaction_initial`, `RateLaw`, `MassAction`, `AbsoluteRateLaw` | [poincare.md](poincare.md#reaction-primitives) |
+| `poincare.reactions` | `Reactant`, `reaction_initial`, `RateLaw`, `MassAction`, `AbsoluteRateLaw`, `AbsoluteMassAction` *(newer)*, `as_concentration` *(newer)* | [poincare.md](poincare.md#reaction-primitives) |
 | `poincare.reactions.rebop` | `RebopSimulator` | [analysis.md](analysis.md#stochastic-simulation-rebop) |
 | `poincare.printing.latex` | `model_report`, `latex_equations`, `parameter_table`, `variable_table`, `ToLatex` | [poincare.md](poincare.md#reports-and-introspection) |
 | `poincare.printing` (newer than 1.2.0) | `notebook_report`, `default_notebook_sections`, `model_report`, `latex_equations`, `parameter_table`, `variable_table` | [poincare.md](poincare.md#reports-and-introspection) |

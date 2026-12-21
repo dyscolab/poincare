@@ -82,7 +82,8 @@ class SteadyState:
         class Values(dict):
             def update_from_problem(self, values: dict):
                 prob = sim.with_values(values).create_problem()
-                self.update(zip(sim.used_variables, prob.y))
+                y = prob.y if prob.factors is None else prob.y / prob.factors
+                self.update(zip(sim.used_variables, y))
                 self.update(
                     (k, prob.p[sim.parameter_index(k)]) for k in sim.used_parameters
                 )
@@ -138,9 +139,9 @@ class SteadyState:
         factor: float = 1,
     ):
         if atol is None:
-            atol: float = np.max(factor * sim.solver.atol)
+            atol: float = np.max(factor * sim._solver_for().atol)
         if rtol is None:
-            rtol: float = np.max(factor * sim.solver.rtol)
+            rtol: float = np.max(factor * sim._solver_for().rtol)
 
         up, down = "up", "down"
         uad = self.sweep_up_and_down(

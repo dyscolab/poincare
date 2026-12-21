@@ -118,7 +118,10 @@ same arguments to `solve` (`sim.solve(save_at=...)`), which newer versions still
 - **The default tolerances (rtol 1e-3) are too loose for quantitative work**, and steady
   states inherit them. Use `solvers.LSODA(rtol=1e-8, atol=...)` with `atol` far below the
   smallest value you care about, **measured in SI base units** (1 pL = 1e-15 m³ and
-  1e-18 mol are tiny numbers). Check a conserved total to catch a bad tolerance.
+  1e-18 mol are tiny numbers). In newer poincare (not on PyPI yet), give `atol` with units
+  instead: `sim.with_tolerances(rtol=1e-8, atol={Model.x: 1 * u.pM, Model.n: 1e-3 * u.amol})`.
+  Check a
+  conserved total to catch a bad tolerance.
 - **`LSODA` can fail silently up to poincare 1.3.1** (newer versions raise `RuntimeError`).
   From t = 0 with `save_at` and no events it uses scipy's
   `odeint`. With few, widely spaced `save_at` points that hits a step limit, warns
@@ -138,9 +141,11 @@ same arguments to `solve` (`sim.solve(save_at=...)`), which newer versions still
   Build a new `Simulator(Model(param=new_expr))` instead.
 - **simbio:**
   - `SteadyState`, `Oscillations` and `solvers` come from `poincare`.
-  - A `Compartment` has exactly one `Volume`.
-  - With *amount* species, write `MassAction`/`RateLaw` directly in the compartment.
-    `simbio.reactions` motifs skip volume conversion.
+  - A `Compartment` has exactly one `Volume`. In newer simbio, growth dilutes
+    concentrations. Up to 1.3.1 it doesn't, so use *amount* species in changing volumes.
+  - Reactions between compartments must be `AbsoluteMassAction` (newer) or `AbsoluteRateLaw`.
+  - Up to simbio 1.3.1, with *amount* species, write `MassAction`/`RateLaw` directly in the
+    compartment. `simbio.reactions` motifs skip volume conversion.
   - SBML import in simbio 1.2.0 needs Python ≥ 3.14.
 - **jablonski:**
   - Helpers take a `Simulator`, not a model class.
